@@ -93,6 +93,7 @@ export function RoomModManager({ path, online, busy, mutate }: {
   const [confirmation, setConfirmation] = useState<Confirmation>()
   const section = useRef<HTMLElement>(null)
   const initialAnchor = useRef(location.hash)
+  const systemDetails = useRef<HTMLDetailsElement>(null)
   const request = useRef<AbortController>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
@@ -102,6 +103,7 @@ export function RoomModManager({ path, online, busy, mutate }: {
     if ((!data && !loadError) || !managerAnchors.includes(anchor)) return
     initialAnchor.current = ""
     if (location.hash === anchor) {
+      if (anchor === "#mod-system" && systemDetails.current) systemDetails.current.open = true
       const target = section.current?.querySelector(anchor) ?? section.current
       target?.scrollIntoView()
     }
@@ -202,7 +204,9 @@ export function RoomModManager({ path, online, busy, mutate }: {
         <nav className="mod-jump-links" aria-label="Разделы менеджера модов">
           <a href="#mod-installed">Установленные</a>
           <a href="#mod-catalog">Каталог</a>
-          {!!system.length && <a href="#mod-system">Системные</a>}
+          {!!system.length && <a href="#mod-system" onClick={() => {
+            if (systemDetails.current) systemDetails.current.open = true
+          }}>Системные</a>}
           {data.canUpload && <a href="#mod-upload">Загрузить .amxx</a>}
         </nav>
         <dl className="mod-mode">
@@ -239,7 +243,7 @@ export function RoomModManager({ path, online, busy, mutate }: {
           {fileError && <p className="mod-error" id="mod-file-error" role="alert">{fileError}</p>}
           <Button type="submit" variant="outline" disabled={locked}><Upload size={16} aria-hidden="true" /> Загрузить плагин</Button>
         </form>}
-        {!!system.length && <details className="mod-system" id="mod-system">
+        {!!system.length && <details className="mod-system" id="mod-system" ref={systemDetails}>
           <summary>Системные моды <span>{system.length}</span></summary>
           <ModList mods={system} {...listProps} />
         </details>}

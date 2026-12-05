@@ -63,6 +63,7 @@ The panel and supervisor exchange one-use ticket digests and current access deci
 - `<id>/desired.json` contains `running`, `map`, lowercase `mode`, and `port`. Optional fields are `wakeAt`, `maxPlayers` (2–32, default 16), `settings`, and `password`. Use atomic replacement. Settings keys are `startMoney`, `freezeTime`, `gravity`, `friendlyFire`, and `private`. A private room requires a URL-safe engine password. Keep the shared directory private and restrict `desired.json` to the service UID.
 - Each Play request that needs to start the room sets `running=true` with a fresh `wakeAt`, such as a UUID or timestamp. The idle marker persists the expired token across supervisor restarts. Editing parameters without refreshing the token leaves a dormant room off. An explicit `running=false` clears the marker.
 - `<id>/maps/<name>.bsp` contains an uploaded GoldSrc BSP v30. Publish files atomically, then set `desired.map` to select one. The room validates the BSP header and lump bounds and stages it in isolation. Uploads are installed when the room next starts or selects that custom map. The client must receive the same BSP via the asset gateway. Maps requiring extra WADs, models or sounds need those resources in the game and client installations. YaPB requires a navigation graph for the selected BSP.
+- `desired.json` stores room mod intent in `modState`. `modsRestartAt` requests a new game process. Rooms from previous versions keep their selected mode and `mods.roundHud` setting. Their first mod update records the versioned state.
 - Write newline-terminated commands to the `commands` FIFO using nonblocking open. Poll `state.json` for readiness first. Supported operations include `changelevel de_dust2`, `sv_restart 1`, `kick #123`, `bot_add`, `bot_add ct`, `bot_add t`, `bot_kick`, `status`, `stats`, `version`, `meta list`, `amxx plugins`, and `amxx modules`. Cvars are `mp_startmoney`, `mp_freezetime`, `sv_gravity`, `mp_friendlyfire`, and `sv_password`. Set `desired.mode` to change modes. Persist changed map and settings in `desired.json` for restarts. The runtime validates each command before passing it to Xash stdin. Network RCON is disabled.
 
 ### Files published by the runtime
@@ -77,6 +78,14 @@ The panel and supervisor exchange one-use ticket digests and current access deci
 - **Deathmatch** adds rifle/pistol loadouts and respawns dead team players after 1.5 seconds. The stock game still governs round boundaries.
 - **GunGame** advances a ten-weapon ladder after enemy kills with the current weapon. Players respawn after death. A knife kill at the final level ends the match and resets the ladder.
 - **Zombie** starts infection with at least two alive players. One player becomes a T with 200 HP and a knife. Humans use the CT team. Zombie knife hits convert humans. The infection wins when all surviving humans have converted.
+
+### AMXX plugins
+
+- `mod-catalog.json` describes the game modes and the AMXX binaries supplied by the room image. Stock plugins used for Goldroom authentication, management and rotation have per-plugin protection reasons. Switchable plugins include Round HUD, Damage HUD, chat, voting, time-left and statistics.
+- Use `GET /api/rooms/:id/mods` for the inventory and available actions. Use `POST /api/rooms/:id/mods` with `{mod, action}` to install, enable, disable or uninstall an entry. Plugins are installed disabled. Selecting a mode restarts the room and disabling or uninstalling the selected optional mode restores Classic.
+- The platform owner can send one 32-bit `.amxx` file of up to 1 MiB as multipart field `file` to `POST /api/rooms/:id/mods/upload`. Each room can hold up to 16 uploads. The panel checks the file name and AMXX container header and stores the bytes in the room's `mod-packages` directory. Only the game process loads bytecode. Disabling an upload keeps its package. Uninstalling removes it.
+- Plugin configuration is staged when a room starts. `POST /api/rooms/:id/mods/restart` requests a full room restart for pending changes. The existing `/restart` endpoint restarts a round. The runtime exposes the staged configuration and the AMXX plugin statuses in `state.json` under `modRuntime`. The API returns load failures through `runtimeError` on the affected entries.
+- Upgrade the panel, supervisor and room image together so that the API can observe the AMXX inventory. The game container sees a read-only mount of the staged launch files and uses its own writable game directories.
 
 ## Local checks
 

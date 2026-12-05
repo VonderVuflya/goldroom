@@ -43,7 +43,12 @@ export function initialModState(mode: string, legacy = false, roundHud = false) 
 }
 
 function modState(d: any) {
-  return d.modState ?? initialModState(modeName(d.mode) ?? 'Classic', true, d.mods?.roundHud === true);
+  if (d.modState === undefined)
+    return initialModState(modeName(d.mode) ?? 'Classic', true, d.mods?.roundHud === true);
+  if (d.modState?.version !== 1 || !d.modState.entries ||
+      typeof d.modState.entries !== 'object' || Array.isArray(d.modState.entries))
+    return fail(409, 'Формат настроек модов комнаты не поддерживается.');
+  return d.modState as ReturnType<typeof initialModState>;
 }
 
 function saveMods(id: string, d: any, mode: string, entries: Record<string, boolean>) {
@@ -128,6 +133,7 @@ export function roomModCatalog(id: string, rights = noRights) {
     const active = telemetry ? status === 'running' || status === 'debug'
       : entry.id === 'roundHud' && online && typeof live.roundHud === 'boolean' ? live.roundHud : null;
     const wasConfigured = telemetry ? configured.has(entry.file) : null;
+    const legacyEnabled = entry.id === 'roundHud' ? active === true : entry.defaultEnabled === true;
     return {
       id: entry.id, name: entry.name, description: entry.description, kind: 'plugin' as const,
       source: isUpload ? 'upload' : entry.protectedReason ? 'system' : 'catalog',
@@ -135,7 +141,7 @@ export function roomModCatalog(id: string, rights = noRights) {
       actions: rights.manage && !entry.protectedReason && (!isUpload || rights.upload)
         ? availableActions(installed, enabled, isUpload) : [],
       restartRequired: wasConfigured !== null ? wasConfigured !== enabled
-        : online && active !== null && active !== enabled,
+        : online && legacyEnabled !== enabled,
       runtimeError: wasConfigured && !active
         ? `AMXX: ${status || 'плагин не загрузился'}` : null,
     };
