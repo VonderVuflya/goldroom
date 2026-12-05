@@ -47,3 +47,17 @@ canvas {
 #loading-status {
   font-size: 12px;
 }
+
+#game-chat {
+  position: fixed;
+  inset: auto auto max(5vh, 1rem) 2vw;
+  margin: 0;
+  max-width: 90vw;
+  padding: .8rem;
+  color: #fff;
+  background: #23271ef2;
+  border: 1px solid #80816e;
+}
+#game-chat::backdrop { background: transparent; }
+#game-chat form { display: flex; gap: .55rem; align-items: center; flex-wrap: wrap; }
+#game-chat input { flex: 1; min-width: 7em; font: inherit; }

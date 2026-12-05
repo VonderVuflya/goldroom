@@ -129,7 +129,13 @@ test('game rights follow a confirmed connection, including guests, and reject ol
   expect(redirect.status).toBe(302);
   const url = new URL(redirect.headers.get('location')!);
   const code = new URLSearchParams(url.hash.slice(1)).get('auth');
-  const game = '/public/game/' + url.pathname.split('/')[2];
+  expect(url.pathname).toBe('/game/' + id + '/');
+  expect(url.search).toBe('');
+  const port = (await (await api('/public/rooms/' + id + '/endpoint')).json()).port;
+  const legacy = await api('/game/' + port + '/?map=de_inferno');
+  expect(legacy.headers.get('location')).toBe(url.pathname);
+  expect((await api(url.pathname + '?map=de_inferno')).headers.get('location')).toBe(url.pathname);
+  const game = '/public/game/' + port;
   const activation = await api(game + '/activate', 'POST', { code }, '');
   expect(activation.status).toBe(200);
   const { id: accountId, nickname } = await activation.json();
@@ -205,22 +211,27 @@ test('room slots and bot controls preserve legacy settings and validate the rost
   const bot = { id: 2, name: 'YaPB', team: 'T', ping: 0, bot: true };
   try {
     expect((await (await api(url)).json()).state.desiredMaxPlayers).toBe(before.maxPlayers);
+    expect((await (await api(url)).json()).state.bots.desiredDifficulty).toBe('easy');
     expect((await api(url + '/slots', 'POST', { maxPlayers: 33, autoBots: true })).status).toBe(400);
     expect((await api(url + '/slots', 'POST', { maxPlayers: 3, autoBots: true })).status).toBe(400);
     expect((await api(url + '/slots', 'POST', { maxPlayers: 10, autoBots: true }, playerSession)).status).toBe(404);
-    expect((await api(url + '/slots', 'POST', { maxPlayers: 10, autoBots: true })).status).toBe(200);
-    expect(JSON.parse(readFileSync(desiredPath, 'utf8'))).toEqual({ ...before, maxPlayers: 10, autoBots: true });
+    expect((await api(url + '/slots', 'POST', { maxPlayers: 10, autoBots: true, botDifficulty: 'impossible' })).status).toBe(400);
+    expect((await api(url + '/slots', 'POST', { maxPlayers: 10, autoBots: true, botDifficulty: 'expert' })).status).toBe(200);
+    expect(JSON.parse(readFileSync(desiredPath, 'utf8'))).toEqual({ ...before, maxPlayers: 10, autoBots: true, botDifficulty: 'expert' });
     writeFileSync(statePath, JSON.stringify({ online: true, instanceId, map: 'de_dust2', maxPlayers: 14,
-      players: [player, bot], bots: { auto: true, status: 'ready', heldSlots: 0 } }));
+      players: [player, bot], bots: { auto: true, difficulty: 'easy', status: 'ready', heldSlots: 0 } }));
     const state = (await (await api(url)).json()).state;
     expect(state.maxPlayers).toBe(14);
     expect(state.desiredMaxPlayers).toBe(10);
     expect(state.bots.auto).toBe(true);
+    expect(state.bots.difficulty).toBe('easy');
+    expect(state.bots.desiredDifficulty).toBe('expert');
     expect((await api(url + '/kick', 'POST', { id: bot.id })).status).toBe(409);
     expect((await api(url + '/botkick', 'POST', { id: player.id, instanceId })).status).toBe(409);
     expect((await api(url + '/botkick', 'POST', { id: bot.id, instanceId: 'stale' })).status).toBe(409);
     expect((await api(url + '/bots', 'POST', { team: 'ct' })).status).toBe(409);
     expect((await api(url + '/slots', 'POST', { maxPlayers: 14, autoBots: false })).status).toBe(200);
+    expect(JSON.parse(readFileSync(desiredPath, 'utf8')).botDifficulty).toBe('expert');
     writeFileSync(statePath, JSON.stringify({ online: true, instanceId, map: 'de_dust2x2',
       bots: { auto: false, status: 'missing_graph', heldSlots: 0 } }));
     const missing = await api(url + '/bots', 'POST', { team: 'ct' });
@@ -237,6 +248,12 @@ test('room slots and bot controls preserve legacy settings and validate the rost
 });
 test('settings persistence, modes and invitations', async () => {
   const url = '/api/rooms/' + id;
+  const statePath = join(tmp, 'rooms', id, 'state.json');
+  const liveAccess = (password: string) => writeFileSync(statePath, JSON.stringify({
+    online: true, map: 'de_dust2', accessPassword: password,
+    settings: { startMoney: 800, freezeTime: 6, gravity: 800, friendlyFire: false, private: Boolean(password) },
+  }));
+  liveAccess('');
   expect(
     (
       await api(url + '/settings', 'POST', {
@@ -249,6 +266,13 @@ test('settings persistence, modes and invitations', async () => {
       })
     ).status,
   ).toBe(200);
+  const state = (await (await api(url)).json()).state;
+  expect(state.settings.gravity).toBe(800);
+  expect(state.desiredSettings.gravity).toBe(500);
+  expect(state.matchSettingsPending).toBe(true);
+  expect(state.settings.private).toBe(false);
+  expect(state.desiredSettings.private).toBe(true);
+  expect((await api(url, 'GET', undefined, playerSession)).status).toBe(200);
   expect((await api(url + '/mode', 'POST', { mode: 'GunGame' })).ok).toBe(true);
   const d = JSON.parse(
     readFileSync(join(tmp, 'rooms', id, 'desired.json'), 'utf8'),
@@ -258,17 +282,30 @@ test('settings persistence, modes and invitations', async () => {
   const view = await (await api(url)).text();
   expect(view).not.toContain('test-room-only');
   const invite = (await (await api(url + '/invite', 'POST')).json()).url;
-  writeFileSync(join(tmp, 'rooms', id, 'state.json'), JSON.stringify({ online: false }));
+  const joinRoom = () => fetch(invite, { redirect: 'manual' });
+  expect((await joinRoom()).headers.get('location')).not.toContain('password=');
+  liveAccess('test-room-only');
+  expect((await api(url, 'GET', undefined, playerSession)).status).toBe(404);
+  expect((await joinRoom()).headers.get('location')).toContain('#password=test-room-only');
+  const rules = { startMoney: 800, gravity: 500, freezeTime: 2, friendlyFire: true };
+  expect((await api(url + '/settings', 'POST', { ...rules, private: true, password: 'rotated-room-key' })).status).toBe(200);
+  expect((await joinRoom()).headers.get('location')).toContain('#password=test-room-only');
+  liveAccess('rotated-room-key');
+  expect((await joinRoom()).headers.get('location')).toContain('#password=rotated-room-key');
+  expect(await (await api(url)).text()).not.toContain('rotated-room-key');
+  expect((await api(url + '/settings', 'POST', { ...rules, private: false })).status).toBe(200);
+  expect((await api(url, 'GET', undefined, playerSession)).status).toBe(404);
+  expect((await joinRoom()).headers.get('location')).toContain('#password=rotated-room-key');
+  liveAccess('');
+  expect((await api(url, 'GET', undefined, playerSession)).status).toBe(200);
+  expect((await joinRoom()).headers.get('location')).not.toContain('password=');
+  writeFileSync(statePath, JSON.stringify({ online: false }));
   expect((await fetch(invite, { redirect: 'manual' })).status).toBe(200);
-  writeFileSync(
-    join(tmp, 'rooms', id, 'state.json'),
-    JSON.stringify({ online: true, map: 'de_dust2' }),
-  );
-  const joined = await fetch(invite, { redirect: 'manual' });
-  expect(joined.status).toBe(302);
-  expect(joined.headers.get('location')).toContain('#password=');
+  liveAccess('');
   await api(url + '/invite', 'POST');
   expect((await fetch(invite)).status).toBe(404);
+  expect((await api(url + '/settings', 'POST', { ...rules, private: true, password: 'test-room-only' })).status).toBe(200);
+  liveAccess('test-room-only');
   expect((await api(url + '/kick', 'POST', { id: 1 })).status).toBe(409);
   expect((await api(url + '/map', 'POST', { map: 'fake' })).status).toBe(400);
 });

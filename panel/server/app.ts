@@ -54,7 +54,7 @@ if (
 )
   throw Error('Invalid room port range');
 const template =
-  process.env.CS16_PLAY_URL || 'http://localhost:38080/game/{port}/?map={map}';
+  process.env.CS16_PLAY_URL || 'http://localhost:38080/game/{id}/';
 const origin = new URL(process.env.CS16_ORIGIN || 'http://localhost:' + port)
   .origin;
 const gameOrigin = new URL(template).origin;
@@ -68,6 +68,8 @@ const defaults = {
   friendlyFire: false,
   private: false,
 };
+const botDifficulties = ['noob', 'easy', 'normal', 'hard', 'expert'];
+const matchSettings = ['startMoney', 'freezeTime', 'gravity', 'friendlyFire'] as const;
 const fail = (code: number, message: string): never => {
   throw new Response(message, { status: code });
 };
@@ -197,11 +199,23 @@ function send(id: string, lines: string[]) {
     if (fd !== undefined) closeSync(fd);
   }
 }
-function snapshot(id: string, d: any) {
-  const s = readJson(join(dir(id), 'state.json'), {});
+const roomState = (id: string) => readJson(join(dir(id), 'state.json'), {});
+
+function roomAccess(d: any, s: any): { private: boolean; password: string | null } {
+  if (s.online === true && s.accessPassword !== undefined) {
+    return { private: s.settings?.private === true, password: s.accessPassword };
+  }
+  const isPrivate = d.settings?.private === true;
+  return { private: isPrivate, password: isPrivate ? d.password : '' };
+}
+
+function snapshot(id: string, d: any, s = roomState(id)) {
   const online = s.online === true;
   const desiredMaxPlayers = Math.max(4, d.maxPlayers ?? 16);
   const botStatus = s.bots?.status;
+  const desiredSettings = { ...defaults, ...d.settings, password: undefined };
+  const access = roomAccess(d, s);
+  const settings = { ...desiredSettings, ...(online ? s.settings : undefined), private: access.private, password: undefined };
   return {
     online,
     instanceId: typeof s.instanceId === 'string' ? s.instanceId : null,
@@ -213,15 +227,15 @@ function snapshot(id: string, d: any) {
     bots: {
       desiredAuto: d.autoBots === true,
       auto: online && typeof s.bots?.auto === 'boolean' ? s.bots.auto : null,
+      desiredDifficulty: d.botDifficulty ?? 'easy',
+      difficulty: online && botDifficulties.includes(s.bots?.difficulty) ? s.bots.difficulty : null,
       status: !online ? 'offline' : ['ready', 'missing_graph'].includes(botStatus) ? botStatus : 'unavailable',
       heldSlots: online ? s.bots?.heldSlots ?? 0 : 0,
     },
-    settings: {
-      ...defaults,
-      ...d.settings,
-      ...s.settings,
-      password: undefined,
-    },
+    settings,
+    desiredSettings,
+    matchSettingsPending: online && (matchSettings.some((key) => settings[key] !== desiredSettings[key]) ||
+      access.private !== desiredSettings.private || access.password !== (desiredSettings.private ? d.password : '')),
   };
 }
 const readCookie = (req: Request, name: string) =>
@@ -269,7 +283,7 @@ async function body(req: Request) {
     fail(400, 'Требуется объект.');
   return v;
 }
-function play(r: any, d: any, s: any, auth?: { session: string; expires: number }) {
+function play(r: any, d: any, s: any, access: ReturnType<typeof roomAccess>, auth?: { session: string; expires: number }) {
   if (!d.running || !s.online) {
     if (
       !d.running ||
@@ -302,14 +316,12 @@ function play(r: any, d: any, s: any, auth?: { session: string; expires: number 
         'Cache-Control': 'no-store',
       },
     });
-  const url = new URL(
-    template
-      .replaceAll('{port}', String(r.port))
-      .replaceAll('{id}', r.id)
-      .replaceAll('{map}', encodeURIComponent(s.map)),
-  );
+  const url = new URL('/game/' + r.id + '/', gameOrigin);
   const fragment = new URLSearchParams();
-  if (d.settings.private && d.password) fragment.set('password', d.password);
+  if (access.private) {
+    if (!access.password) fail(503, 'Пароль комнаты ещё не подтверждён сервером.');
+    fragment.set('password', access.password!);
+  }
   if (auth) {
     throttle('launch:' + auth.session, 20);
     fragment.set('auth', newLaunch(r.id, auth.session, auth.expires));
@@ -406,6 +418,24 @@ const server = Bun.serve({
         method = req.method,
         get = method === 'GET';
       if (get && path === '/health') return new Response(null, { status: 204 });
+      const entry = get && /^\/game\/([0-9a-f-]{36}|\d{4,5})(?:\/(?:index\.html)?)?$/.exec(path);
+      if (entry) {
+        const key = entry[1];
+        const room = key.length <= 5
+          ? db.query<{ id: string }, [number]>('SELECT id FROM rooms WHERE port=?').get(Number(key))
+          : db.query<{ id: string }, [string]>('SELECT id FROM rooms WHERE id=?').get(key);
+        if (!room) return fail(404, 'Комната не найдена.');
+        const canonical = '/game/' + room.id + '/';
+        if (path !== canonical || new URL(req.url).search)
+          return new Response(null, { status: 302, headers: { Location: canonical, 'Cache-Control': 'no-store' } });
+        return new Response(null, { headers: { 'X-Accel-Redirect': '/_goldroom/index.html' } });
+      }
+      const endpoint = get && /^\/public\/rooms\/([0-9a-f-]{36})\/endpoint$/.exec(path);
+      if (endpoint) {
+        const room = db.query<{ port: number }, [string]>('SELECT port FROM rooms WHERE id=?').get(endpoint[1]);
+        if (!room) return fail(404, 'Комната не найдена.');
+        return json({ port: room.port }, 200, { 'Cache-Control': 'no-store' });
+      }
       const game = /^\/public\/game\/(\d{4,5})\/(activate|ticket|role)$/.exec(path);
       if (game) {
         if (method !== 'POST') fail(405, 'Метод недоступен.');
@@ -460,7 +490,8 @@ const server = Bun.serve({
           .get(sha(t));
         if (!r) fail(404, 'Приглашение устарело.');
         const d = desired(r.id);
-        return play(r, d, snapshot(r.id, d),
+        const state = roomState(r.id);
+        return play(r, d, snapshot(r.id, d, state), roomAccess(d, state),
           authenticated ? { session, expires: authenticated.expires } : undefined);
       }
       const publicState =
@@ -472,12 +503,13 @@ const server = Bun.serve({
         if (!room) fail(404, 'Комната не найдена.');
         const id = String(room!.id);
         const d = desired(id);
+        const observed = roomState(id);
+        const access = roomAccess(d, observed);
         if (
           d.running &&
           req.headers.get('X-CS16-Loading') === '1' &&
-          (!d.settings.private ||
-            sha(req.headers.get('X-CS16-Room-Key') || '') ===
-              sha(d.password)) &&
+          (!access.private || (access.password &&
+            sha(req.headers.get('X-CS16-Room-Key') || '') === sha(access.password))) &&
           Date.now() - Number(d.requestedAt || 0) > 30_000
         ) {
           saveDesired(id, {
@@ -486,7 +518,7 @@ const server = Bun.serve({
             requestedAt: Date.now(),
           });
         }
-        const state = snapshot(id, d);
+        const state = snapshot(id, d, observed);
         if (!indexed(Number(publicState[1]), state.map))
           return json({ online: false, map: null }, 503, {
             'Retry-After': '2',
@@ -504,9 +536,11 @@ const server = Bun.serve({
           .get();
         if (!r) fail(404, 'Комната ещё не создана.');
         const d = desired(r.id);
-        if (d.settings.private)
+        const state = roomState(r.id);
+        const access = roomAccess(d, state);
+        if (access.private)
           fail(403, 'Для этой комнаты нужно приглашение.');
-        return play(r, d, snapshot(r.id, d));
+        return play(r, d, snapshot(r.id, d, state), access);
       }
       if (path === '/api/me' && get) return json({ user });
       if (path === '/api/register') fail(404, 'Регистрация закрыта.');
@@ -560,13 +594,11 @@ const server = Bun.serve({
         if (path === '/api/rooms' && get) {
           const rows = db.query('SELECT * FROM rooms ORDER BY port').all();
           return json({
-            rooms: rows
-              .filter(
-                (r) =>
-                  r.ownerId === user.id ||
-                  !desired(String(r.id)).settings.private,
-              )
-              .map(r => roomInfo(r)),
+            rooms: rows.flatMap(r => {
+              const id = String(r.id);
+              const state = snapshot(id, desired(id));
+              return r.ownerId === user.id || !state.settings.private ? [roomInfo(r, state)] : [];
+            }),
             canHost:
               !owner ||
               process.env.CS16_OPEN_HOSTING === '1' ||
@@ -614,7 +646,7 @@ const server = Bun.serve({
           const manage = r.ownerId === user.id || user.owner;
           const rights = { manage, upload: user.owner };
           if (get && action === 'mods') {
-            if (!manage && desired(id).settings.private) return fail(404, 'Комната не найдена.');
+            if (!manage && roomAccess(desired(id), roomState(id)).private) return fail(404, 'Комната не найдена.');
             return json(roomModCatalog(id, rights));
           }
           if (method !== 'POST') return fail(405, 'Метод недоступен.');
@@ -625,14 +657,13 @@ const server = Bun.serve({
           return json(operation === undefined ? setLegacyRoomMod(id, mod, enabled)
             : changeRoomMod(id, mod, operation, rights));
         }
-        if (
-          !r ||
-          (r.ownerId !== user.id &&
-            (!get || action === 'console' || desired(id).settings.private))
-        )
-          fail(404, 'Комната не найдена.');
+        if (!r) fail(404, 'Комната не найдена.');
         let d = desired(id);
-        const s = snapshot(id, d);
+        const observed = roomState(id);
+        const access = roomAccess(d, observed);
+        if (r.ownerId !== user.id && (!get || action === 'console' || access.private))
+          fail(404, 'Комната не найдена.');
+        const s = snapshot(id, d, observed);
         if (get && !action) {
           ingest(id);
           return json({
@@ -665,7 +696,7 @@ const server = Bun.serve({
               .all(id),
           });
         }
-        if (get && action === 'play') return play(r, d, s, { session, expires: authenticated.expires });
+        if (get && action === 'play') return play(r, d, s, access, { session, expires: authenticated.expires });
         if (get && action === 'console') {
           server.timeout(req, 0);
           return streamLog(id, req);
@@ -722,22 +753,6 @@ const server = Bun.serve({
               400,
               'Пароль комнаты должен содержать 6–64 латинских буквы, цифры, дефисы или подчёркивания.',
             );
-          if (
-            live.online &&
-            d.password === pw &&
-            startMoney === d.settings.startMoney &&
-            freezeTime === d.settings.freezeTime &&
-            gravity === d.settings.gravity &&
-            b.friendlyFire === d.settings.friendlyFire &&
-            b.private === d.settings.private
-          )
-            send(id, [
-              'mp_startmoney ' + startMoney,
-              'mp_freezetime ' + freezeTime,
-              'sv_gravity ' + gravity,
-              'mp_friendlyfire ' + Number(b.friendlyFire),
-              'sv_password "' + pw + '"',
-            ]);
           saveDesired(id, {
             ...d,
             settings: {
@@ -752,10 +767,13 @@ const server = Bun.serve({
         } else if (action === 'slots') {
           const maxPlayers = integer(b.maxPlayers, 4, 32);
           if (typeof b.autoBots !== 'boolean') fail(400, 'Проверь переключатель автозаполнения.');
+          if (b.botDifficulty !== undefined && !botDifficulties.includes(b.botDifficulty))
+            fail(400, 'Неизвестный уровень сложности ботов.');
           saveDesired(id, {
             ...d,
             ...(maxPlayers !== live.desiredMaxPlayers ? { maxPlayers } : {}),
             autoBots: b.autoBots,
+            ...(b.botDifficulty !== undefined ? { botDifficulty: b.botDifficulty } : {}),
           });
         } else if (action === 'kick' || action === 'botkick') {
           const pid = b.id;

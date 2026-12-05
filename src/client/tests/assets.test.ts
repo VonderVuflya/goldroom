@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getAssetPaths, getRoomUrls, parseManifest, readLiveRoom, roomChanged } from '../src/assets.ts';
 import { downloadAsset, type AssetCache } from '../src/asset-transfer.ts';
-import { readRoomPassword, sanitizePlayerName } from '../src/commands.ts';
+import { chatCommand, readRoomPassword, sanitizePlayerName } from '../src/commands.ts';
 
 const digest = '0'.repeat(64);
 const asset = (path: string) => ({ path, sha256: digest, size: 2 });
@@ -111,4 +111,12 @@ test('resumes an interrupted response across load attempts and verifies the cach
     cache, attempts: 1, fetcher: async () => new Response(new Uint8Array(bytes.length)),
   }), /SHA-256/);
   assert.equal(entries.size, 0);
+});
+
+test('chat preserves Cyrillic and fits a single quoted GoldSrc argument', () => {
+  assert.equal(chatCommand('Привет всем'), 'say "Привет всем"');
+  assert.equal(chatCommand('  '), null);
+  const command = chatCommand('а'.repeat(90))!;
+  assert.equal(new TextEncoder().encode(command.slice(5, -1)).length, 124);
+  assert.equal(chatCommand('a";quit'), 'say "a  quit"');
 });

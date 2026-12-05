@@ -1,0 +1,104 @@
+--- a/engine/server/sv_client.c
++++ b/engine/server/sv_client.c
+@@ -275,8 +275,29 @@
+ 	}
+ 
+ 	return NULL;
++}
++
++int SV_PlayerLimit( void )
++{
++	int limit = Cvar_VariableInteger( "cs16_player_limit" );
++	return limit > 0 ? Q_min( limit, svs.maxclients ) : svs.maxclients;
+ }
+ 
++static int SV_CountOccupiedSlots( qboolean humans_only )
++{
++	int i, occupied = 0;
++
++	for( i = 0; i < svs.maxclients; i++ )
++	{
++		const sv_client_t *cl = &svs.clients[i];
++
++		if( cl->state >= cs_connected && ( !humans_only || !FBitSet( cl->flags, FCL_FAKECLIENT )))
++			occupied++;
++	}
++
++	return occupied;
++}
++
+ static void SV_MaybeNotifyPlayerCountChange( const sv_client_t *cl, const char *address )
+ {
+ 	int i, count = 0;
+@@ -399,12 +420,15 @@
+ 	// the slot will be wiped clean.
+ 	if( !newcl )
+ 	{
+-		// connect the client if there are empty slots.
+-		newcl = SV_FindEmptySlot();
++		int limit = SV_PlayerLimit();
++		qboolean at_limit = SV_CountOccupiedSlots( false ) >= limit;
+ 
+-		// Managed rooms may replace a fake client after the connection checks above.
+-		// Run the normal game/Metamod disconnect hooks before reusing its slot.
+-		if( !newcl && Cvar_VariableInteger( "cs16_bot_displace" ))
++		if( !at_limit )
++			newcl = SV_FindEmptySlot();
++
++		// Pending connections reserve a place. Never displace a bot to admit a
++		// human if the room already has at least its limit in humans alone.
++		if( !newcl && Cvar_VariableInteger( "cs16_bot_displace" ) && SV_CountOccupiedSlots( true ) < limit )
+ 		{
+ 			for( i = 0; i < svs.maxclients; i++ )
+ 			{
+@@ -414,7 +438,7 @@
+ 				if( cl->state != cs_spawned || !FBitSet( cl->flags, FCL_FAKECLIENT ) || FBitSet( cl->flags, FCL_HLTV_PROXY ))
+ 					continue;
+ 
+-				// A manually added YaPB bot must not be re-created after displacement.
++				// Use the normal disconnect hooks, including YaPB's cleanup.
+ 				quota = Cvar_VariableInteger( "yb_quota" );
+ 				if( quota > 0 )
+ 					Cvar_SetValue( "yb_quota", quota - 1 );
+@@ -509,7 +533,10 @@
+ 	int i, count = 0;
+ 	sv_client_t *cl;
+ 
+-	// find a client slot
++	// Keep game DLL and AMXX indices stable while enforcing the room limit.
++	if( SV_CountOccupiedSlots( false ) >= SV_PlayerLimit() )
++		return NULL;
++
+ 	cl = SV_FindEmptySlot();
+ 
+ 	if( !cl )
+--- a/engine/server/sv_main.c
++++ b/engine/server/sv_main.c
+@@ -649,7 +649,7 @@
+ 		Q_snprintf( status, sizeof( status ),
+ 			"%.1f fps %2i/%2i on %16s",
+ 			1.f / sv.frametime,
+-			clients, svs.maxclients, host.game.levelName );
++			clients, SV_PlayerLimit(), host.game.levelName );
+ 	}
+ 	else if( sv.state == ss_loading )
+ 		Q_strncpy( status, "Loading level", sizeof( status ));
+@@ -756,7 +756,7 @@
+ 	Info_SetValueForKeyf( s, "protocol", len, "%d", PROTOCOL_VERSION ); // protocol version
+ 	Info_SetValueForKeyf( s, "challenge", len, "%u", challenge ); // challenge number
+ 	Info_SetValueForKeyf( s, "players", len, "%d", clients ); // current player number, without bots
+-	Info_SetValueForKeyf( s, "max", len, "%d", svs.maxclients ); // max_players
++	Info_SetValueForKeyf( s, "max", len, "%d", SV_PlayerLimit() ); // max_players
+ 	Info_SetValueForKeyf( s, "bots", len, "%d", bots ); // bot count
+ 	Info_SetValueForKey( s, "gamedir", GI->gamefolder, len ); // gamedir
+ 	Info_SetValueForKey( s, "map", sv.name, len ); // current map
+--- a/engine/server/server.h
++++ b/engine/server/server.h
+@@ -469,6 +469,7 @@
+ int SV_SoundIndex( const char *name );
+ int SV_EventIndex( const char *name );
+ int SV_GenericIndex( const char *name );
++int SV_PlayerLimit( void );
+ void SV_InitOperatorCommands( void );
+ void SV_KillOperatorCommands( void );
+ void SV_RemoteCommand( netadr_t from, sizebuf_t *msg );

@@ -72,7 +72,7 @@ start_native_panel() {
     env PORT="$port" CS16_BIND=127.0.0.1 CS16_DATA_DIR="$CS16_STATE/panel" \
         CS16_STOCK_MAPS="$CS16_ARTIFACTS/stock-maps.txt" CS16_WEB_DIR="$panel_dist" \
         CS16_ROOM_ASSETS_DIR="$CS16_STATE/room-assets" \
-        CS16_PLAY_URL="$CS16_GAME_ORIGIN/game/{port}/?map={map}" \
+        CS16_PLAY_URL="$CS16_GAME_ORIGIN/game/{id}/" \
         bun run "$repo/panel/server/app.ts" &
     panel_pid=$!
     local attempt

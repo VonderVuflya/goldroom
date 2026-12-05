@@ -1,7 +1,7 @@
 import { watchData } from "./live-data"
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Clipboard, Link2, Map as MapIcon, Play, Puzzle, RotateCcw, Square, Upload } from "lucide-react"
-import { api, errorMessage, mapName, roomPath, type RecordEntry, type RoomView, type Settings, type User } from "./api"
+import { api, errorMessage, mapName, roomPath, type BotDifficulty, type RecordEntry, type RoomView, type Settings, type User } from "./api"
 import { Field, Header } from "./components/layout"
 import { GameAdminBadge, GameAdminButton } from "./game-admin"
 import { RoomMapCatalog } from "./room-content"
@@ -10,6 +10,9 @@ import { Button, Card, Checkbox, Input, NativeSelect, Slider } from "./component
 
 const localArtwork: Record<string, string> = { de_dust2: "/maps/de_dust2.jpg" }
 const capacityOptions = Array.from({ length: 29 }, (_, index) => index + 4)
+const difficultyLabels: Record<BotDifficulty, string> = {
+  noob: "Новичок", easy: "Легко", normal: "Средне", hard: "Сложно", expert: "Эксперт",
+}
 const recordLabels: Record<string, string> = {
   name: "Имя", player: "Игрок", playerName: "Игрок", map: "Карта", mode: "Режим",
   startedAt: "Начало", endedAt: "Окончание", finishedAt: "Окончание",
@@ -85,7 +88,7 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
   const [notice, setNotice] = useState("")
   const [invite, setInvite] = useState("")
   const [botTeam, setBotTeam] = useState("CT")
-  const [slotDraft, setSlotDraft] = useState<{ maxPlayers?: number; autoBots?: boolean }>({})
+  const [slotDraft, setSlotDraft] = useState<{ maxPlayers?: number; autoBots?: boolean; botDifficulty?: BotDifficulty }>({})
   const [consoleOpen, setConsoleOpen] = useState(false)
   const [artError, setArtError] = useState("")
   useEffect(() => {
@@ -128,7 +131,7 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
   const { room, state, maps, playUrl, history, leaders } = view
   const canManage = String(room.ownerId) === String(user.id)
   const canManageGameRoles = canManage || user.owner
-  const settings = { ...state.settings, ...draft }
+  const settings = { ...state.desiredSettings, ...draft }
   const dirty = Object.keys(draft).length > 0 || !!password
   const map = state.map || room.map
   const mode = state.mode || room.mode
@@ -137,10 +140,12 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
   const bots = players.filter(player => player.bot)
   const maxPlayers = slotDraft.maxPlayers ?? state.desiredMaxPlayers
   const autoBots = slotDraft.autoBots ?? state.bots.desiredAuto
-  const slotsChanged = maxPlayers !== state.desiredMaxPlayers || autoBots !== state.bots.desiredAuto
-  const capacityChanged = maxPlayers !== state.desiredMaxPlayers
+  const botDifficulty = slotDraft.botDifficulty ?? state.bots.desiredDifficulty
+  const slotsChanged = maxPlayers !== state.desiredMaxPlayers || autoBots !== state.bots.desiredAuto ||
+    botDifficulty !== state.bots.desiredDifficulty
   const slotsPending = state.online && state.maxPlayers !== state.desiredMaxPlayers
   const autoPending = state.bots.auto !== null && state.bots.desiredAuto !== state.bots.auto
+  const difficultyPending = state.bots.difficulty !== null && state.bots.difficulty !== state.bots.desiredDifficulty
   const canAddBot = !busy && state.bots.status === "ready" && !slotsPending && !autoPending &&
     state.bots.auto === false && players.length < state.maxPlayers
   const inviteUrl = invite ? new URL(invite, location.origin).href : ""
@@ -216,8 +221,9 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
             </div>
             <div className="toggle"><Checkbox id="friendly-fire" disabled={!canManage || !!busy} checked={settings.friendlyFire} onCheckedChange={value => update("friendlyFire", value === true)} /><label htmlFor="friendly-fire">Огонь по своим</label></div>
             <div className="toggle"><Checkbox id="private-room" disabled={!canManage || !!busy} checked={settings.private} onCheckedChange={value => update("private", value === true)} /><label htmlFor="private-room">Приватный сервер</label></div>
-            {canManage && settings.private && <Field label="Пароль сервера"><Input type="password" autoComplete="new-password" minLength={6} maxLength={64} pattern="[A-Za-z0-9_\-]{6,64}" title="6–64 латинских буквы, цифры, дефисы или подчёркивания" value={password} required={!state.settings.private} onChange={event => setPassword(event.target.value)} /></Field>}
+            {canManage && settings.private && <Field label="Пароль сервера"><Input type="password" autoComplete="new-password" minLength={6} maxLength={64} pattern="[A-Za-z0-9_\-]{6,64}" title="6–64 латинских буквы, цифры, дефисы или подчёркивания" value={password} required={!state.desiredSettings.private} onChange={event => setPassword(event.target.value)} /></Field>}
           </fieldset>
+          {state.matchSettingsPending && <p className="muted" role="status">Сохранённые настройки вступят в силу в следующем раунде. До этого приглашения используют текущие настройки доступа.</p>}
           {canManage && <div className="actions"><Button disabled={!dirty || !!busy}>Сохранить настройки</Button></div>}
         </form>
       </section>
@@ -260,21 +266,23 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
         {canManage && <>
           <form className="stack" onSubmit={event => {
             event.preventDefault()
-            void mutate("slots", "Настройки мест сохранены", { maxPlayers, autoBots }, () => setSlotDraft({}))
+            void mutate("slots", "Настройки мест и ботов сохранены", { maxPlayers, autoBots, botDifficulty }, () => setSlotDraft({}))
           }}>
             <fieldset disabled={!!busy}>
               <div className="actions">
                 <Field label="Максимум игроков"><NativeSelect value={maxPlayers} onChange={event => setSlotDraft(draft => ({ ...draft, maxPlayers: Number(event.target.value) }))}>
                   {capacityOptions.map(count => <option key={count} value={count}>{count}</option>)}
                 </NativeSelect></Field>
+                <Field label="Сложность ботов"><NativeSelect value={botDifficulty} onChange={event => setSlotDraft(draft => ({ ...draft, botDifficulty: event.target.value as BotDifficulty }))}>
+                  {Object.entries(difficultyLabels).map(([level, label]) => <option key={level} value={level}>{label}</option>)}
+                </NativeSelect></Field>
               </div>
               <div className="toggle"><Checkbox id="auto-bots" checked={autoBots} onCheckedChange={value => setSlotDraft(draft => ({ ...draft, autoBots: value === true }))} /><label htmlFor="auto-bots">Заполнять свободные места ботами YaPB</label></div>
             </fieldset>
-            {state.online && capacityChanged && <p className="muted">Смена лимита перезапустит комнату.</p>}
-            <div className="actions"><Button disabled={!slotsChanged || !!busy}>Сохранить настройки мест</Button></div>
+            <div className="actions"><Button disabled={!slotsChanged || !!busy}>Сохранить настройки мест и ботов</Button></div>
           </form>
-          {slotsPending && <p className="muted" role="status">Ожидается перезапуск комнаты для лимита {state.desiredMaxPlayers}.</p>}
-          {autoPending && <p className="muted" role="status">Применяется настройка автозаполнения…</p>}
+          {(slotsPending || autoPending || difficultyPending) && <p className="muted" role="status">Сохранённые настройки мест и ботов вступят в силу в следующем раунде.</p>}
+          {humans.length > state.maxPlayers && <p className="muted">Подключённые игроки остаются в матче. Новые смогут войти, когда освободится место.</p>}
           {state.bots.auto && state.bots.heldSlots > 0 && <p className="muted">Оставлено мест без ботов: {state.bots.heldSlots}. Автозаполнение этих мест вернётся при смене карты, перезапуске комнаты или повторном включении автозаполнения.</p>}
           {!state.bots.desiredAuto && <div className="actions">
             <Field label="Команда бота"><NativeSelect value={botTeam} disabled={!canAddBot} onChange={event => setBotTeam(event.target.value)}>

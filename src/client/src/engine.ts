@@ -9,6 +9,7 @@ import { updateStatus } from './desktop';
 
 export interface GoldroomUI {
   onGoldroomMatchState(active: boolean): void;
+  onGoldroomChat?(): void;
   setGoldroomConsoleAllowed?(allowed: boolean): void;
   toggleGoldroomConsole?(): void;
   closeGoldroomConsole?(): number;

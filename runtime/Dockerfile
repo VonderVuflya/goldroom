@@ -22,6 +22,10 @@ RUN set -eu; \
     grep -q '^gamedll_linux.*metamod_i386' liblist.gam; \
     sed -i -e 's/^yb_quota .*/yb_quota "0"/' \
       -e 's/^yb_autovacate .*/yb_autovacate "0"/' \
+      -e 's/^yb_difficulty .*/yb_difficulty "1"/' \
+      -e 's/^yb_name_prefix .*/yb_name_prefix "[BOT]"/' \
+      -e 's/^yb_chat .*/yb_chat "0"/' \
+      -e 's/^yb_radio_mode .*/yb_radio_mode "0"/' \
       -e 's/^yb_ignore_cvars_on_changelevel .*/yb_ignore_cvars_on_changelevel ""/' \
       -e 's/^yb_graph_analyze_auto_start .*/yb_graph_analyze_auto_start "0"/' \
       -e 's/^yb_graph_url .*/yb_graph_url ""/' addons/yapb/conf/yapb.cfg; \

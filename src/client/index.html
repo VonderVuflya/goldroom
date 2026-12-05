@@ -67,6 +67,13 @@
       </div>
     </div>
     <canvas id="canvas" tabindex="-1"></canvas>
+    <dialog id="game-chat" lang="ru" aria-labelledby="game-chat-label">
+      <form method="dialog">
+        <label id="game-chat-label" for="game-chat-text">Общий чат</label>
+        <input id="game-chat-text" autocomplete="off" maxlength="160" placeholder="Написать сообщение" />
+        <button type="submit">Отправить</button>
+      </form>
+    </dialog>
     <button id="game-menu-trigger" type="button" lang="ru" aria-haspopup="dialog"
       aria-controls="game-menu" aria-keyshortcuts="Escape" hidden>Меню <kbd>Esc</kbd></button>
     <dialog id="game-menu" lang="ru" aria-labelledby="game-menu-title" aria-describedby="game-menu-note">

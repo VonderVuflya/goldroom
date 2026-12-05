@@ -65,11 +65,21 @@ static void sync_match_state(void)
     report_match_state(active);
 }
 
+EM_JS(void, show_chat_input, (void), {
+    Module["onGoldroomChat"]();
+});
+
+static void open_chat(void)
+{
+    show_chat_input();
+}
+
 static void init(void)
 {
     // Replace the stock command with the same guard used by the browser shortcut.
     engine->pfnDelCommand("toggleconsole");
     engine->pfnAddCommand("toggleconsole", toggle_console);
+    engine->pfnAddCommand("goldroom_chat", open_chat);
     bind_console((uintptr_t)set_console_allowed, (uintptr_t)toggle_console, (uintptr_t)close_console);
 }
 

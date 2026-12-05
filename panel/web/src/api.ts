@@ -11,6 +11,7 @@ export type Settings = {
   friendlyFire: boolean
   private: boolean
 }
+export type BotDifficulty = "noob" | "easy" | "normal" | "hard" | "expert"
 export type Player = {
   id: Id
   name: string
@@ -68,9 +69,18 @@ type SettingsState = {
   mode: string
   maxPlayers: number
   desiredMaxPlayers: number
-  bots: { desiredAuto: boolean; auto: boolean | null; status: "offline" | "ready" | "missing_graph" | "unavailable"; heldSlots: number }
+  bots: {
+    desiredAuto: boolean
+    auto: boolean | null
+    desiredDifficulty: BotDifficulty
+    difficulty: BotDifficulty | null
+    status: "offline" | "ready" | "missing_graph" | "unavailable"
+    heldSlots: number
+  }
   players: Player[]
   settings: Settings
+  desiredSettings: Settings
+  matchSettingsPending: boolean
 }
 
 export function mapName(map: MapEntry) {

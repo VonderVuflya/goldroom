@@ -39,6 +39,7 @@ UPLOAD_ID = re.compile(r"upload-([a-f0-9]{32})")
 UPLOAD_FILE = re.compile(r"u([a-f0-9]{32})_[A-Za-z0-9][A-Za-z0-9_-]{0,31}\.amxx")
 AMXX_STATUS = {"running", "debug", "bad load", "error", "locked", "stopped", "paused"}
 DEFAULTS = dict(startMoney=800, freezeTime=6, gravity=800, friendlyFire=False, private=False)
+BOT_DIFFICULTIES = ("noob", "easy", "normal", "hard", "expert")
 CVARS = {
     "startMoney": ("mp_startmoney", 0, 16000),
     "freezeTime": ("mp_freezetime", 0, 60),
@@ -63,6 +64,7 @@ class Desired:
     port: int
     max_players: int
     auto_bots: bool
+    bot_difficulty: str
     settings: dict
     password: str
     wake_at: object
@@ -80,6 +82,7 @@ class Desired:
         port = raw.get("port")
         max_players = raw.get("maxPlayers", 16)
         auto_bots = raw.get("autoBots", False)
+        bot_difficulty = raw.get("botDifficulty", "easy")
         wake_at = raw.get("wakeAt")
         if type(running) is not bool or not isinstance(map_name, str) or not MAP.fullmatch(map_name):
             raise ValueError("invalid running or map")
@@ -89,6 +92,8 @@ class Desired:
             raise ValueError("maxPlayers must be 2–32")
         if type(auto_bots) is not bool:
             raise ValueError("autoBots must be a boolean")
+        if bot_difficulty not in BOT_DIFFICULTIES:
+            raise ValueError("unknown botDifficulty")
         if wake_at is not None and not (
             integer(wake_at, 0, 2**53 - 1) or isinstance(wake_at, str) and 0 < len(wake_at) <= 80
         ):
@@ -114,15 +119,14 @@ class Desired:
             raise ValueError("invalid modsRestartAt")
         plugins, uploads = desired_plugins(raw, mode)
         # Dedicated Xash raises legacy limits of two or three to four.
-        return cls(running, map_name, mode, port, max(4, max_players), auto_bots, settings, password, wake_at,
+        return cls(running, map_name, mode, port, max(4, max_players), auto_bots, bot_difficulty, settings, password, wake_at,
                    plugins, uploads, restart)
 
-    def settings_commands(self):
-        password = self.password if self.settings["private"] else ""
-        return [
-            *(f"{name} {int(self.settings[key])}" for key, (name, _, _) in CVARS.items()),
-            f'sv_password "{password}"',
-        ]
+    def round_intent(self):
+        return dict(maxPlayers=self.max_players, autoBots=self.auto_bots,
+                    difficulty=BOT_DIFFICULTIES.index(self.bot_difficulty),
+                    password=self.password if self.settings["private"] else "",
+                    **{key: self.settings[key] for key in CVARS})
 
     def offline_state(self):
         return dict(online=False, map=self.map, mode=self.mode, maxPlayers=self.max_players,
@@ -250,11 +254,11 @@ def read_json(path):
     return json.loads(data)
 
 
-def atomic_json(path, value):
+def atomic_json(path, value, mode=0o640):
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
         scratch = Path(file.name)
         try:
-            os.fchmod(file.fileno(), 0o640)
+            os.fchmod(file.fileno(), mode)
             json.dump(value, file, ensure_ascii=False, separators=(",", ":"))
             file.write("\n")
             file.close()
@@ -553,6 +557,11 @@ class Room:
             return
         if 'cs16_player_auth' in line or re.search(r'(?:setinfo\s+|\\)_cs16(?:\s|\\)', line, re.I):
             return
+        if marker == "CS16_ACCESS":
+            if self.state and self.state["online"] and not self.quit_reason:
+                settings = dict(self.state["settings"], private=rest != "-")
+                self.publish(dict(self.state, settings=settings, accessPassword=self.applied_password(rest)))
+            return
         if marker not in {"CS16_STATE", "CS16_PLAYER", "CS16_AMXX", "CS16_END", "CS16_EVENT"}:
             self.log(line)
             return
@@ -587,6 +596,14 @@ class Room:
                 if event_type == "mode_win":
                     self.finish_match("mode_win", payload.get("name"))
 
+    def applied_password(self, digest):
+        if digest == "-":
+            return ""
+        if not isinstance(digest, str) or not AUTH_DIGEST.fullmatch(digest):
+            return None
+        return next((secret for secret in self.secrets if hashlib.sha256(secret.encode("ascii")).hexdigest() == digest),
+                    None)
+
     def snapshot(self, payload):
         map_name, mode = payload.get("map"), payload.get("mode")
         slots, settings = payload.get("maxPlayers"), payload.get("settings")
@@ -618,13 +635,15 @@ class Room:
             self.finish_match("map_change")
         state = dict(online=True, map=map_name, mode=mode, maxPlayers=slots, settings=settings,
                      players=new_roster, instanceId=self.instance_id)
+        if "accessDigest" in payload:
+            state["accessPassword"] = self.applied_password(payload["accessDigest"])
         bots = payload.get("bots")
         if (isinstance(bots, dict) and type(bots.get("auto")) is bool
                 and bots.get("status") in ("ready", "missing_graph", "unavailable")
                 and integer(bots.get("heldSlots"), 0, slots)):
             state["bots"] = {key: bots[key] for key in ("auto", "status", "heldSlots")}
-            if bots["auto"] != self.desired.auto_bots:
-                self.send(f"cs16_bot_auto {int(self.desired.auto_bots)}")
+            if integer(bots.get("difficulty"), 0, len(BOT_DIFFICULTIES) - 1):
+                state["bots"]["difficulty"] = BOT_DIFFICULTIES[bots["difficulty"]]
         if type(payload.get("roundHud")) is bool:
             state["roundHud"] = payload["roundHud"]
         if payload.get("pluginInventory") is True:
@@ -640,9 +659,6 @@ class Room:
             self.match_id = f"{self.path.name}-{time.time_ns()}-{self.match_sequence}"
             self.wins = {}
             self.event("match_start", map=map_name, mode=mode)
-            if new_map_or_mode:
-                for line in self.launched.settings_commands():
-                    self.send(line)
         old_players = {} if new_map_or_mode else {p["id"]: p for p in previous["players"]}
         new_players = {p["id"]: p for p in players}
         for event_type, removed, added in (("leave", old_players, new_players), ("join", new_players, old_players)):
@@ -670,10 +686,10 @@ class Room:
         config_file = self.work / "room.cfg"
         config_file.write_text("\n".join([
             'rcon_password ""', "sv_lan 0", "sv_allowupload 0", f"mp_timelimit {30 if rotation else 0}",
-            "mapcyclefile cs16_mapcycle.txt",
-            *desired.settings_commands(), "",
+            "mapcyclefile cs16_mapcycle.txt", "",
         ]), encoding="ascii")
         config_file.chmod(0o644)
+        atomic_json(self.work / "round.json", desired.round_intent(), mode=0o644)
         if desired.password:
             self.secrets.add(desired.password)
         args = [
@@ -774,9 +790,7 @@ class Room:
                 self.request_stop("requested", now)
             elif desired.mods_restart_at != self.launched.mods_restart_at:
                 self.request_stop("mods_restart", now)
-            elif (desired.port, desired.mode, desired.max_players) != (
-                self.launched.port, self.launched.mode, self.launched.max_players
-            ):
+            elif (desired.port, desired.mode) != (self.launched.port, self.launched.mode):
                 self.request_stop("configuration_change", now)
             elif now - self.last_state > self.config.start_timeout:
                 self.request_stop("telemetry_timeout", now)
@@ -806,16 +820,16 @@ class Room:
     def apply_intent(self, desired, now):
         if desired.wake_at != self.launched.wake_at:
             self.last_active = now
+        round_intent = desired.round_intent()
+        if round_intent != self.launched.round_intent():
+            if desired.password:
+                self.secrets.add(desired.password)
+            atomic_json(self.work / "round.json", round_intent, mode=0o644)
         if desired.map != self.launched.map:
             if (self.path / "maps" / f"{desired.map}.bsp").is_file():
                 self.request_stop("map_install", now)
                 return
             self.send(f"changelevel {desired.map}")
-        if (desired.settings, desired.password) != (self.launched.settings, self.launched.password):
-            if desired.password:
-                self.secrets.add(desired.password)
-            for line in desired.settings_commands():
-                self.send(line)
         self.launched = desired
 
     def close(self):

@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "node scripts/prepare-chat-fonts.mjs",
+    "prebuild": "node scripts/prepare-chat-fonts.mjs",
     "dev": "vite",
     "build": "vite build",
     "serve": "vite preview",

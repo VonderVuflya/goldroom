@@ -65,6 +65,7 @@ COPY scripts/install-client-libs.sh scripts/install-client-libs.sh
 COPY --from=upstream-client /xashds/public/assets /tmp/upstream-assets
 RUN sh scripts/install-client-libs.sh /tmp/upstream-assets src/client/src/client-libs
 
+COPY scripts/prepare-chat-fonts.mjs scripts/prepare-chat-fonts.mjs
 RUN npm run build
 
 FROM upstream-client AS release-server

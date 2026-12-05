@@ -1,3 +1,6 @@
+import font0 from './client-libs/font0_cp1251.fnt?url';
+import font1 from './client-libs/font1_cp1251.fnt?url';
+import font2 from './client-libs/font2_cp1251.fnt?url';
 import { getRoomUrls, readLiveRoom, roomChanged, type LiveRoom } from './assets';
 import { readRoomPassword, sanitizePlayerName } from './commands';
 import { createEngine, type GoldroomUI } from './engine';
@@ -14,12 +17,13 @@ const href = new URL(window.location.href);
 const fragment = href.hash;
 const flags = new URLSearchParams(fragment.slice(1));
 const autoJoin = flags.get('rejoin') === '1';
-const account = gameAuth(href, flags.get('auth'));
+const managedId = /^\/game\/([a-f0-9-]{36})\/$/.exec(href.pathname)?.[1];
+let account: ReturnType<typeof gameAuth>;
 if (flags.has('password') || flags.has('auth') || autoJoin) {
   href.hash = '';
   window.history.replaceState(window.history.state, '', href);
 }
-const room = getRoomUrls(href.href);
+let room = getRoomUrls(href.href);
 let mounted: { engine: Xash3DWebRTC; map: string } | undefined;
 let enginePromise: Promise<Xash3DWebRTC> | undefined;
 
@@ -28,12 +32,29 @@ async function initApp() {
   playButton.textContent = 'Play';
   let loadingHeartbeat: number | undefined;
   try {
+    if (managedId) {
+      const response = await fetch('/public/rooms/' + managedId + '/endpoint', { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+      if (!response.ok) throw new Error('Не удалось открыть комнату.');
+      const { port } = await response.json();
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Некорректный адрес игровой комнаты.');
+      room = getRoomUrls(new URL('/game/' + port + '/', href).href);
+    }
+    account ??= gameAuth(new URL('./', room.state), flags.get('auth'));
     const password = readRoomPassword(fragment);
     const nickname = await account.activate();
     if (nickname) setPlayerName(nickname);
     const loadingStatus = () => getLiveRoom({ password });
     loadingHeartbeat = window.setInterval(() => void loadingStatus(), 25_000);
-    const live = await loadingStatus();
+    let live = await loadingStatus();
+    if (managedId) {
+      // A bookmarked public room may still be waking after an idle shutdown.
+      for (let attempt = 0; !live && attempt < 12; attempt++) {
+        updateStatus('Ожидание запуска комнаты…');
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        live = await loadingStatus();
+      }
+      if (!live) throw new Error('Комната сейчас недоступна. Попробуйте ещё раз.');
+    }
     const requested = live?.map ?? room.map;
     if (!mounted || requested && mounted.map !== requested.toLowerCase()) {
       mounted = await initEngine(requested);
@@ -43,10 +64,6 @@ async function initApp() {
     if (current && current.map !== map) {
       rejoin(current.map, password, autoJoin);
       return;
-    }
-    if (live && room.map !== map) {
-      href.searchParams.set('map', map);
-      window.history.replaceState(window.history.state, '', href);
     }
     updateStatus('Connecting to game room…');
     await engine.connect(room.websocket);
@@ -97,6 +114,11 @@ async function initEngine(requested: string | null): Promise<{ engine: Xash3DWeb
     if (frame !== undefined) cancelAnimationFrame(frame);
   }
   updateProgress(1, 1);
+  await Promise.all([font0, font1, font2].map(async (url, size) => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('Не удалось загрузить игровой шрифт.');
+    engine.em.FS.writeFile(`/rodir/cstrike/font${size}_cp1251.fnt`, new Uint8Array(await response.arrayBuffer()));
+  }));
   engine.em.FS.chdir('/rodir');
   return { engine, map };
 }
@@ -129,7 +151,8 @@ function promptOnLeave(event: BeforeUnloadEvent): void {
 function rejoin(map: string | null, password: string | null, autoStart: boolean): void {
   window.removeEventListener('beforeunload', promptOnLeave);
   const destination = new URL(window.location.href);
-  if (map !== null) destination.searchParams.set('map', map);
+  if (managedId) destination.search = '';
+  else if (map !== null) destination.searchParams.set('map', map);
   const fragment = new URLSearchParams();
   if (password) fragment.set('password', password);
   if (autoStart) fragment.set('rejoin', '1');

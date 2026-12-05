@@ -1,5 +1,6 @@
 #include <amxmodx>
 #include <cstrike>
+#include <fakemeta>
 #include <fun>
 #include <hamsandwich>
 #include <json>
@@ -17,9 +18,9 @@ new const TEAM_NAMES[][] = { "UNASSIGNED", "T", "CT", "SPEC" };
 const RESPAWN_TASK = 100;
 const ZOMBIE_TASK = 201;
 
-new g_mode, g_slots;
+new g_mode, g_slots, g_limit, g_limit_cvar;
 new g_money, g_freeze, g_gravity, g_friendly, g_password;
-new g_bot_auto, g_bot_quota, g_held_slots;
+new g_bot_auto, g_bot_quota, g_bot_difficulty, g_held_slots;
 new bool:g_graph_available, bool:g_bot_kick_pending[33];
 new g_winner[8], g_levels[33];
 new bool:g_infected[33], bool:g_bot[33], bool:g_zombies_active, bool:g_mode_over;
@@ -33,13 +34,14 @@ public plugin_init() {
     g_friendly = get_cvar_pointer("mp_friendlyfire");
     g_password = get_cvar_pointer("sv_password");
     g_slots = get_maxplayers();
+    g_limit = g_slots;
+    g_limit_cvar = register_cvar("cs16_player_limit", "0", FCVAR_PROTECTED);
     g_bot_auto = register_cvar("cs16_auto_bots", "0", FCVAR_PROTECTED);
     register_cvar("cs16_bot_displace", "1", FCVAR_PROTECTED);
 
     register_event("DeathMsg", "on_kill", "a");
     register_srvcmd("cs16_kick", "kick_player");
     register_srvcmd("cs16_bot_kick", "kick_bot");
-    register_srvcmd("cs16_bot_auto", "configure_bots");
     register_event("SendAudio", "on_ct_win", "a", "2=%!MRAD_ctwin");
     register_event("SendAudio", "on_t_win", "a", "2=%!MRAD_terwin");
     register_logevent("on_round_start", 2, "1=Round_Start");
@@ -77,24 +79,56 @@ public plugin_cfg() {
     formatex(graph, charsmax(graph), "addons/yapb/data/graph/%s.graph", map);
     g_graph_available = bool:file_exists(graph, true);
     g_bot_quota = get_cvar_pointer("yb_quota");
+    g_bot_difficulty = get_cvar_pointer("yb_difficulty");
+    apply_round_settings();
+    register_forward(FM_CVarGetFloat, "on_round_cvar");
     set_task(1.0, "publish_state", .flags = "b");
 }
 
-public configure_bots() {
-    new value[4];
-    read_argv(1, value, charsmax(value));
-    new enabled = equal(value, "1");
+public on_round_cvar(const name[]) {
+    // The pinned CS game DLL reads mp_roundtime first in ReadMultiplayCvars,
+    // before RestartRound reads freeze time and respawns players. Round_Start
+    // is logged after the freeze period, too late to change these rules.
+    if (equal(name, "mp_roundtime")) {
+        apply_round_settings();
+    }
+    return FMRES_IGNORED;
+}
+
+stock apply_round_settings() {
+    new JSON:intent = json_parse("cs16_round.json", true);
+    if (intent == Invalid_JSON) {
+        return;
+    }
+    set_pcvar_num(g_money, json_object_get_number(intent, "startMoney"));
+    set_pcvar_num(g_freeze, json_object_get_number(intent, "freezeTime"));
+    set_pcvar_num(g_gravity, json_object_get_number(intent, "gravity"));
+    set_pcvar_num(g_friendly, json_object_get_bool(intent, "friendlyFire"));
+    new password[65], previous[65];
+    json_object_get_string(intent, "password", password, charsmax(password));
+    get_pcvar_string(g_password, previous, charsmax(previous));
+    if (!equal(password, previous)) {
+        set_pcvar_string(g_password, password);
+        new digest[65];
+        access_digest(password, digest, charsmax(digest));
+        server_print("CS16_ACCESS %s", digest);
+    }
+    g_limit = clamp(json_object_get_number(intent, "maxPlayers"), 4, g_slots);
+    set_pcvar_num(g_limit_cvar, g_limit);
+    if (g_bot_difficulty) {
+        set_pcvar_num(g_bot_difficulty, json_object_get_number(intent, "difficulty"));
+    }
+    new enabled = _:json_object_get_bool(intent, "autoBots");
+    json_free(intent);
     if (get_pcvar_num(g_bot_auto) != enabled) {
         set_pcvar_num(g_bot_auto, enabled);
         g_held_slots = 0;
-        if (g_bot_quota) {
-            if (enabled) {
-                update_quota();
-            } else {
-                set_pcvar_num(g_bot_quota, 0);
-            }
+        if (g_bot_quota && !enabled) {
+            set_pcvar_num(g_bot_quota, 0);
         }
     }
+    g_held_slots = min(g_limit, g_held_slots);
+    trim_bots(update_quota());
 }
 
 stock bool:room_bot(id) {
@@ -102,8 +136,8 @@ stock bool:room_bot(id) {
 }
 
 stock update_quota() {
-    if (!g_bot_quota || !g_graph_available || !get_pcvar_num(g_bot_auto)) {
-        return;
+    if (!g_bot_quota || !g_graph_available) {
+        return 0;
     }
     new humans;
     for (new id = 1; id <= g_slots; id++) {
@@ -111,9 +145,26 @@ stock update_quota() {
             humans++;
         }
     }
-    new quota = max(0, g_slots - humans - g_held_slots);
-    if (get_pcvar_num(g_bot_quota) != quota) {
+    new available = max(0, g_limit - humans);
+    new current = get_pcvar_num(g_bot_quota);
+    new quota = get_pcvar_num(g_bot_auto) ? max(0, available - g_held_slots) : min(available, current);
+    if (current != quota) {
         set_pcvar_num(g_bot_quota, quota);
+    }
+    return quota;
+}
+
+stock trim_bots(quota) {
+    for (new id = 1; id <= g_slots; id++) {
+        if (!is_user_connected(id) || !room_bot(id) || g_bot_kick_pending[id]) {
+            continue;
+        }
+        if (quota > 0) {
+            quota--;
+        } else {
+            g_bot_kick_pending[id] = true;
+            server_cmd("kick #%d", get_user_userid(id));
+        }
     }
 }
 
@@ -132,7 +183,7 @@ stock kick_room_client(bool:bot) {
                 }
                 g_bot_kick_pending[id] = true;
                 if (get_pcvar_num(g_bot_auto)) {
-                    g_held_slots = min(g_slots, g_held_slots + 1);
+                    g_held_slots = min(g_limit, g_held_slots + 1);
                 }
                 set_pcvar_num(g_bot_quota, max(0, get_pcvar_num(g_bot_quota) - 1));
             }
@@ -152,17 +203,30 @@ stock send_json(const marker[], JSON:message) {
     json_free(message);
 }
 
+stock bool:access_digest(const password[], digest[], length) {
+    if (!password[0] || equali(password, "none")) {
+        copy(digest, length, "-");
+        return false;
+    }
+    hash_string(password, Hash_Sha256, digest, length);
+    strtolower(digest);
+    return true;
+}
+
 public publish_state() {
-    new map[48], password[65];
+    new map[48], password[65], digest[65];
     get_mapname(map, charsmax(map));
     get_pcvar_string(g_password, password, charsmax(password));
     new JSON:snapshot = json_init_object();
     json_object_set_string(snapshot, "map", map);
     json_object_set_string(snapshot, "mode", MODE_NAMES[g_mode]);
-    json_object_set_number(snapshot, "maxPlayers", g_slots);
+    json_object_set_number(snapshot, "maxPlayers", g_limit);
     update_quota();
     new JSON:bots = json_init_object();
     json_object_set_bool(bots, "auto", get_pcvar_num(g_bot_auto) != 0);
+    if (g_bot_difficulty) {
+        json_object_set_number(bots, "difficulty", get_pcvar_num(g_bot_difficulty));
+    }
     json_object_set_number(bots, "heldSlots", g_held_slots);
     json_object_set_string(bots, "status", !g_bot_quota ? "unavailable" : (g_graph_available ? "ready" : "missing_graph"));
     json_object_set_value(snapshot, "bots", bots);
@@ -177,7 +241,8 @@ public publish_state() {
     json_object_set_number(settings, "freezeTime", get_pcvar_num(g_freeze));
     json_object_set_number(settings, "gravity", get_pcvar_num(g_gravity));
     json_object_set_bool(settings, "friendlyFire", get_pcvar_num(g_friendly) != 0);
-    json_object_set_bool(settings, "private", password[0] != 0 && !equali(password, "none"));
+    json_object_set_bool(settings, "private", access_digest(password, digest, charsmax(digest)));
+    json_object_set_string(snapshot, "accessDigest", digest);
     json_object_set_value(snapshot, "settings", settings);
     json_free(settings);
     send_json("CS16_STATE", snapshot);

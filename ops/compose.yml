@@ -18,7 +18,7 @@ services:
       CS16_FIRST_PORT: ${CS16_FIRST_PORT:-28000}
       CS16_ROOM_LIMIT: ${CS16_ROOM_LIMIT:-4}
       CS16_ORIGIN: ${CS16_ORIGIN:-http://localhost:38080}
-      CS16_PLAY_URL: "${CS16_GAME_ORIGIN:-${CS16_ORIGIN:-http://localhost:38080}}/game/{port}/?map={map}"
+      CS16_PLAY_URL: "${CS16_GAME_ORIGIN:-${CS16_ORIGIN:-http://localhost:38080}}/game/{id}/"
       CS16_OWNER_NAME: ${CS16_OWNER_NAME:-admin}
       CS16_OPEN_HOSTING: ${CS16_OPEN_HOSTING:-0}
       CS16_OWNER_PASSWORD_FILE: /run/cs16/owner-password

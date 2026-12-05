@@ -28,7 +28,7 @@ class ContractTest(unittest.TestCase):
             Desired.parse({**raw, "password": 'bad";quit'})
         desired = Desired.parse({**raw, "password": "good-token", "settings": {"private": True}})
         self.assertTrue(desired.settings["private"])
-        self.assertIn('sv_password "good-token"', desired.settings_commands())
+        self.assertEqual(desired.round_intent()["password"], "good-token")
 
     def test_room_capacity_and_bot_intent_are_independent(self):
         raw = dict(running=True, map="de_dust2", mode="classic", port=28000)
@@ -39,7 +39,14 @@ class ContractTest(unittest.TestCase):
         desired = Desired.parse({**raw, "maxPlayers": 10, "autoBots": True})
         self.assertEqual(desired.max_players, 10)
         self.assertTrue(desired.auto_bots)
-        for invalid in ({"maxPlayers": 33}, {"maxPlayers": True}, {"autoBots": 1}):
+        self.assertEqual(desired.bot_difficulty, "easy")
+        self.assertEqual(desired.round_intent(), dict(maxPlayers=10, autoBots=True, difficulty=1, password="",
+                                                     startMoney=800, freezeTime=6, gravity=800, friendlyFire=False))
+        self.assertEqual(
+            Desired.parse({**raw, "botDifficulty": "expert"}).bot_difficulty, "expert"
+        )
+        for invalid in ({"maxPlayers": 33}, {"maxPlayers": True}, {"autoBots": 1},
+                        {"botDifficulty": 1}, {"botDifficulty": "impossible"}):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 Desired.parse({**raw, **invalid})
 

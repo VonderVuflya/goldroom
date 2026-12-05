@@ -18,3 +18,16 @@ export function sanitizePlayerName(value: string): string {
   }
   return result.trimEnd() || 'Player';
 }
+
+// GoldSrc accepts a quoted console argument and a byte-limited UTF-8 chat line.
+export function chatCommand(text: string): string | null {
+  const clean = text.replace(/[";\\\u0000-\u001f\u007f]/g, ' ').trim();
+  const encoder = new TextEncoder();
+  let bytes = 0, message = '';
+  for (const char of clean) {
+    bytes += encoder.encode(char).length;
+    if (bytes > 124) break;
+    message += char;
+  }
+  return message ? `say "${message}"` : null;
+}

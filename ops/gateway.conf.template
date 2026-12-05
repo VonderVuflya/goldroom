@@ -23,6 +23,21 @@ server {
 
     set $panel_upstream ${CS16_PANEL_UPSTREAM};
 
+    location = /_goldroom/index.html {
+        internal;
+        alias /srv/client/index.html;
+        add_header Cache-Control no-cache;
+    }
+
+    location ~ "^/game/(?:[0-9a-f-]{36}|28[0-9]{3})(?:/(?:index\.html)?)?$" {
+        proxy_pass http://$panel_upstream$request_uri;
+    }
+
+    location ~ "^/game/[0-9a-f-]{36}/(?<bundle>assets/[A-Za-z0-9_.-]+|[A-Za-z0-9_-]+\.(?:png|ico|jpe?g|webmanifest))$" {
+        root /srv/client;
+        try_files /$bundle =404;
+    }
+
     location ~ "^/game/(?<room_port>28[0-9]{3})/websocket$" {
         proxy_pass http://cs16-room-$room_port:27016/websocket;
         proxy_set_header Upgrade $http_upgrade;

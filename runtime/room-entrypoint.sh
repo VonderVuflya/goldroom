@@ -28,6 +28,7 @@ if [ -f /run/cs16-room/.auth-key ]; then
 fi
 cp /run/cs16-room/room.cfg cstrike/cs16_room.cfg
 cp /run/cs16-room/mapcycle.txt cstrike/cs16_mapcycle.txt
+ln -s /run/cs16-room/round.json cstrike/cs16_round.json
 printf '%s\n' "$3" > cstrike/cs16_room.mode
 amxx=cstrike/addons/amxmodx
 config=$amxx/configs/plugins.ini
@@ -46,4 +47,6 @@ while IFS= read -r plugin; do
     fi
     cp "$package" "$amxx/plugins/$plugin"
 done < "$config"
-exec ./xash +ip 0.0.0.0 -port 27015 -game cstrike "+maxplayers $2" "+map $1"
+# Xash sizes its client and edict tables at map load. The live admission cap
+# is independent of those tables and is applied by the room plugin.
+exec ./xash +ip 0.0.0.0 -port 27015 -game cstrike "+maxplayers 32" "+map $1"

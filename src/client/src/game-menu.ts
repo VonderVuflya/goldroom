@@ -1,4 +1,5 @@
 import { DEFAULT_SETTINGS, HUD_MIN_WIDTH, SETTINGS_KEY, hudVirtualWidth, readSettings, settingsCommands } from './game-settings';
+import { chatCommand } from './commands';
 import type { GoldroomUI } from './engine';
 
 type MenuPage = 'home' | 'settings' | 'leave';
@@ -77,6 +78,31 @@ export function installGameMenu(runCommand: (command: string) => void, nativeUI:
     }
   }
 
+  const chat = document.querySelector<HTMLDialogElement>('#game-chat')!;
+  const message = chat.querySelector('input')!;
+  let chatLocked = false;
+  nativeUI.onGoldroomChat = () => {
+    if (!active || dialog.open || chat.open) return;
+    releaseInput();
+    chatLocked = document.pointerLockElement === canvas;
+    message.value = '';
+    chat.showModal();
+    message.focus();
+    if (chatLocked) document.exitPointerLock();
+  };
+  chat.querySelector('form')!.onsubmit = (event) => {
+    event.preventDefault();
+    const command = chatCommand(message.value);
+    chat.close();
+    if (command) runCommand(command);
+  };
+  chat.onclose = () => {
+    canvas.focus({ preventScroll: true });
+    if (chatLocked && active) {
+      try { void canvas.requestPointerLock()?.catch(() => undefined); } catch { /* Optional capture. */ }
+    }
+    chatLocked = false;
+  };
   function openMenu(relock: boolean): void {
     if (!active || dialog.open) return;
     releaseInput();
@@ -119,7 +145,7 @@ export function installGameMenu(runCommand: (command: string) => void, nativeUI:
   }
 
   window.addEventListener('keydown', (event) => {
-    if (!active) {
+    if (chat.open || !active) {
       event.stopImmediatePropagation();
       return;
     }
@@ -146,12 +172,14 @@ export function installGameMenu(runCommand: (command: string) => void, nativeUI:
   }, true);
   window.addEventListener('keyup', (event) => {
     heldKeys.delete(event.code);
+    if (chat.open) { event.stopImmediatePropagation(); return; }
     if (blockConsoleEvent(event)) return;
     if (!active || dialog.open || event.key === 'Escape' || event.code === 'Escape') {
       event.stopImmediatePropagation();
     }
   }, true);
   window.addEventListener('keypress', (event) => {
+    if (chat.open) { event.stopImmediatePropagation(); return; }
     if (blockConsoleEvent(event)) return;
     if (!active || dialog.open) event.stopImmediatePropagation();
   }, true);
@@ -164,12 +192,12 @@ export function installGameMenu(runCommand: (command: string) => void, nativeUI:
     const wasLocked = locked;
     locked = document.pointerLockElement === canvas;
     trigger.hidden = !active || locked || dialog.open;
-    if (wasLocked && !locked && document.hasFocus() && performance.now() - consoleShortcut > 500) {
+    if (wasLocked && !locked && !chat.open && document.hasFocus() && performance.now() - consoleShortcut > 500) {
       // A browser can consume Esc and notify us only through the lost pointer lock.
       openMenu(true);
     }
   });
-  for (const surface of [dialog, trigger]) {
+  for (const surface of [dialog, trigger, chat]) {
     for (const event of ['mousedown', 'mouseup', 'mousemove', 'wheel', 'touchstart', 'touchmove', 'touchend']) {
       surface.addEventListener(event, (input) => input.stopPropagation());
     }
@@ -266,6 +294,7 @@ export function installGameMenu(runCommand: (command: string) => void, nativeUI:
     active = next;
     if (!active) {
       if (dialog.open) closeMenu(false);
+      if (chat.open) chat.close();
       if (document.pointerLockElement === canvas) document.exitPointerLock();
     }
     locked = document.pointerLockElement === canvas;
@@ -275,6 +304,8 @@ export function installGameMenu(runCommand: (command: string) => void, nativeUI:
 
   function init(): void {
     displaySettings();
+    runCommand('bind t goldroom_chat');
+    runCommand('hud_saytext 1');
     runCommand(`hud_scale_minimal_width ${HUD_MIN_WIDTH}`);
     updateHud();
     settingsCommands(settings).forEach(runCommand);
