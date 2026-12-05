@@ -85,26 +85,11 @@ export function crosshairPreview(settings: CrosshairSettings) {
 }
 
 export function crosshairCommands(settings: CrosshairSettings): string[] {
-  const { shape, length, gap, thickness, opacity, dynamic } = crosshairPreview(settings);
-  const color = CROSSHAIR_COLORS[settings.crosshairColor];
-  const translucent = Number(settings.crosshairTranslucent);
-  // Use the stock crosshair for existing preferences. The native enhanced renderer supplies the dot and T.
   return [
     `cl_crosshair_size ${settings.crosshairSize}`,
-    `cl_crosshair_color "${color}"`,
+    `cl_crosshair_color "${CROSSHAIR_COLORS[settings.crosshairColor]}"`,
     `cl_dynamiccrosshair ${Number(settings.crosshairDynamic)}`,
-    `cl_crosshair_translucent ${translucent}`,
-    `xhair_size ${length}`,
-    `xhair_gap ${gap}`,
-    `xhair_thick ${thickness}`,
-    'xhair_pad 0',
-    `xhair_dot ${Number(shape === 'dot')}`,
-    `xhair_t ${Number(shape === 't')}`,
-    'xhair_gap_useweaponvalue 0',
-    `xhair_dynamic_move ${Number(dynamic)}`,
-    `xhair_dynamic_scale ${Number(dynamic)}`,
-    `xhair_color "${color} ${Math.round(opacity * 255)}"`,
-    `xhair_additive ${translucent}`,
-    `xhair_enable ${Number(shape !== 'cross')}`,
+    `cl_crosshair_translucent ${Number(settings.crosshairTranslucent)}`,
+    'xhair_enable 0',
   ];
 }

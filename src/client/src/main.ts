@@ -212,7 +212,7 @@ function start(
   const localize = loadGameText(readAsset);
   let atlas = '';
   try { atlas = new TextDecoder().decode(readAsset('cstrike/sprites/hud.txt')); } catch { /* Optional sprite atlas. */ }
-  const gameLabels = createHudTextLayer(atlas);
+  const gameLabels = createHudTextLayer(atlas, () => menu.getSettings());
   nativeUI.installGoldroomHudText = gameLabels.install;
   const weaponIcon = loadHudArt(path => readAsset('cstrike/' + path));
   let menu: ReturnType<typeof installGameMenu>;

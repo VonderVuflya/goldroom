@@ -1,7 +1,9 @@
 import { DEFAULT_SETTINGS, type GameSettings } from './game-settings.ts';
+import { microphoneConstraints, microphoneErrorMessage, stopMicrophone } from './microphone.ts';
 import { decodeVoiceFrame, readVoiceControl, VOICE_FRAME_BYTES, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE, type VoiceState } from './voice-protocol.ts';
 
 const MAX_SEND_BUFFER = 3 * VOICE_FRAME_BYTES;
+const SEND_INDICATOR_TIMEOUT = 180;
 const MAX_PLAYBACK_LEAD = 0.16;
 const PLAYBACK_START_DELAY = 0.04;
 const STOP_MESSAGE = '{"type":"stop"}';
@@ -20,14 +22,13 @@ interface Speaker {
   sources: Set<AudioBufferSourceNode>;
 }
 
-function stopTracks(stream?: MediaStream): void {
-  stream?.getTracks().forEach((track) => track.stop());
-}
+type VoicePreferences = Pick<GameSettings, 'voiceEnabled' | 'voiceVolume' | 'microphoneGain' | 'microphoneDeviceId'>;
 
 export class GameVoice {
   private readonly status: HTMLElement;
+  private readonly statusText: HTMLElement;
   private readonly speakers = new Map<string, Speaker>();
-  private preferences: Pick<GameSettings, 'voiceEnabled' | 'voiceVolume' | 'microphoneGain'> = DEFAULT_SETTINGS;
+  private preferences: VoicePreferences = DEFAULT_SETTINGS;
   private socketFactory?: () => WebSocket;
   private socket?: WebSocket;
   private state?: VoiceState;
@@ -37,30 +38,37 @@ export class GameVoice {
   private playbackGain?: GainNode;
   private workletModule?: Promise<void>;
   private capture?: Capture;
+  private pressed = false;
+  private sendingTimeout?: number;
   private microphonePending = false;
   private error = '';
 
   constructor(status: HTMLElement) {
     this.status = status;
+    this.statusText = status.querySelector('span')!;
   }
 
   get enabled(): boolean {
     return this.preferences.voiceEnabled && this.state?.enabled === true;
   }
 
-  setPreferences(preferences: Pick<GameSettings, 'voiceEnabled' | 'voiceVolume' | 'microphoneGain'>): void {
+  get acceptsPushToTalk(): boolean {
+    return this.preferences.voiceEnabled && this.socketFactory !== undefined;
+  }
+
+  setPreferences(preferences: VoicePreferences): void {
     const wasEnabled = this.enabled;
+    const deviceChanged = preferences.microphoneDeviceId !== this.preferences.microphoneDeviceId;
     this.preferences = preferences;
+    if (deviceChanged) this.release();
     if (this.playbackGain) this.playbackGain.gain.value = preferences.voiceVolume;
     if (this.capture?.gain) this.capture.gain.gain.value = preferences.microphoneGain;
     if (!preferences.voiceEnabled) {
-      this.error = '';
       this.release();
       this.silence();
     } else if (this.enabled && !wasEnabled) {
       this.unlockPlayback();
     }
-    this.render();
   }
 
   setSession(open?: () => WebSocket): void {
@@ -71,10 +79,8 @@ export class GameVoice {
     this.socket = undefined;
     this.state = undefined;
     this.socketFactory = open;
-    this.error = '';
     this.retryDelay = 500;
     previous?.close();
-    this.render();
     this.connect();
   }
 
@@ -101,7 +107,7 @@ export class GameVoice {
           this.retryDelay = 500;
           if (control.connectionId !== this.state?.connectionId) this.silence();
           this.state = control;
-          if (!control.enabled || control.muted) this.release();
+          if (!control.enabled || control.muted) this.stopCapture();
           if (!control.enabled) this.silence();
           this.render();
         }
@@ -118,7 +124,6 @@ export class GameVoice {
       this.state = undefined;
       this.release();
       this.silence();
-      this.render();
       this.reconnect();
     };
   }
@@ -138,13 +143,15 @@ export class GameVoice {
   }
 
   press(): void {
-    const socket = this.socket;
-    if (this.capture || this.microphonePending || !socket || socket.readyState !== WebSocket.OPEN ||
-        !this.enabled || this.state?.muted || !document.hasFocus() || document.hidden) return;
+    if (this.pressed || !this.acceptsPushToTalk || !document.hasFocus() || document.hidden) return;
+    this.pressed = true;
     this.error = '';
+    this.render();
+    const socket = this.socket;
+    if (this.microphonePending || !socket || socket.readyState !== WebSocket.OPEN ||
+        !this.enabled || this.state?.muted) return;
     const capture = { socket, sent: false };
     this.capture = capture;
-    this.render();
     void this.startCapture(capture);
   }
 
@@ -158,12 +165,12 @@ export class GameVoice {
       this.microphonePending = true;
       let stream: MediaStream;
       try {
-        stream = await devices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+        stream = await devices.getUserMedia(microphoneConstraints(this.preferences.microphoneDeviceId));
       } finally {
         this.microphonePending = false;
       }
       if (this.capture !== capture) {
-        stopTracks(stream);
+        stopMicrophone(stream);
         return;
       }
       capture.stream = stream;
@@ -171,7 +178,8 @@ export class GameVoice {
         track.onended = () => {
           if (this.capture !== capture) return;
           this.error = 'Микрофон отключён';
-          this.release();
+          this.stopCapture();
+          this.render();
         };
       }
       this.workletModule ??= audio.audioWorklet.addModule(
@@ -198,25 +206,38 @@ export class GameVoice {
         if (this.capture !== capture || socket.readyState !== WebSocket.OPEN || document.hidden || !document.hasFocus() ||
             data.byteLength !== VOICE_FRAME_BYTES || socket.bufferedAmount >= MAX_SEND_BUFFER) return;
         socket.send(data);
-        if (capture.sent) return;
         capture.sent = true;
-        this.render();
+        const wasSending = this.sendingTimeout !== undefined;
+        window.clearTimeout(this.sendingTimeout);
+        this.sendingTimeout = window.setTimeout(() => {
+          this.sendingTimeout = undefined;
+          this.render();
+        }, SEND_INDICATOR_TIMEOUT);
+        if (!wasSending) this.render();
       };
       // The worklet must be pulled by the audio graph. It produces only silence locally.
       capture.source.connect(capture.gain).connect(worklet).connect(audio.destination);
     } catch (error) {
-      const denied = error instanceof DOMException && error.name === 'NotAllowedError';
-      if (this.capture !== capture && !(denied && this.enabled && !this.capture && this.socket === capture.socket)) return;
-      this.error = denied ? 'Разрешите доступ к микрофону в браузере' : 'Микрофон недоступен';
-      this.release();
+      if (this.capture !== capture) return;
+      this.error = microphoneErrorMessage(error, this.preferences.microphoneDeviceId);
+      this.stopCapture();
       this.render();
     }
   }
 
   release(): void {
+    this.pressed = false;
+    this.error = '';
+    this.stopCapture();
+    this.render();
+  }
+
+  private stopCapture(): void {
     const capture = this.capture;
     if (!capture) return;
     this.capture = undefined;
+    window.clearTimeout(this.sendingTimeout);
+    this.sendingTimeout = undefined;
     if (capture.worklet) {
       capture.worklet.port.postMessage('stop');
       capture.worklet.port.close();
@@ -224,9 +245,8 @@ export class GameVoice {
     capture.source?.disconnect();
     capture.gain?.disconnect();
     capture.worklet?.disconnect();
-    stopTracks(capture.stream);
+    stopMicrophone(capture.stream);
     if (capture.sent && capture.socket.readyState === WebSocket.OPEN) capture.socket.send(STOP_MESSAGE);
-    this.render();
   }
 
   private play(connectionId: string, samples: Float32Array): void {
@@ -266,18 +286,14 @@ export class GameVoice {
   }
 
   private render(): void {
-    const state = !this.enabled ? 'off' : this.state?.muted ? 'muted'
-      : this.capture?.sent ? 'speaking' : this.capture ? 'opening' : this.error ? 'error' : 'ready';
-    if (this.status.dataset.state === state && state !== 'error') return;
+    const blocked = this.state?.enabled === false ? 'Голосовая связь в комнате отключена'
+      : this.state?.muted ? 'Ваш микрофон отключён модератором' : this.error;
+    const state = !this.pressed ? 'off' : blocked ? 'blocked'
+      : this.sendingTimeout !== undefined ? 'speaking' : 'off';
+    const message = state === 'speaking' ? 'Голос передаётся' : state === 'blocked' ? blocked : '';
+    if (this.status.dataset.state === state && this.statusText.textContent === message) return;
     this.status.dataset.state = state;
     this.status.hidden = state === 'off';
-    this.status.textContent = {
-      off: '',
-      ready: 'Удерживайте V, чтобы говорить',
-      opening: 'Подключение микрофона…',
-      speaking: 'Микрофон включён · отпустите V',
-      muted: 'Ваш микрофон отключён модератором',
-      error: this.error,
-    }[state];
+    this.statusText.textContent = message;
   }
 }

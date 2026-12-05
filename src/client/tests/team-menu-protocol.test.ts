@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createTeamMenuDecoder, teamMenuCommand } from '../src/team-menu-protocol.ts';
+import { createTeamMenuDecoder, randomClassCommand, teamMenuCommand } from '../src/team-menu-protocol.ts';
 
 const textMenu = (slots: number, more: boolean, text: string, time = -1) => Uint8Array.of(
   slots & 255, slots >>> 8, time & 255, Number(more), ...new TextEncoder().encode(text), 0,
@@ -77,4 +77,22 @@ test('VGUI menus use jointeam or joinclass and retain the server mask', () => {
   assert.equal(teamMenuCommand(appearance, 5), 'joinclass 5');
   assert.equal(teamMenuCommand(appearance, 6), undefined);
   assert.deepEqual(decode('VGUIMenu', Uint8Array.of(28, 255, 0, 255, 0, 32, 0)), { kind: 'native' });
+});
+
+test('appearance menus use the game’s random slot in both menu formats', () => {
+  const { decode } = createTeamMenuDecoder();
+  const text = decode('ShowMenu', textMenu(0x1f, false, '#CT_Select'));
+  const vgui = decode('VGUIMenu', Uint8Array.of(26, 0x3f, 0));
+  if (!text || text.kind !== 'ct' || !vgui || vgui.kind !== 't') assert.fail('Expected class menus');
+  assert.equal(randomClassCommand(text), 'menuselect 5');
+  assert.equal(randomClassCommand(vgui), 'joinclass 6');
+});
+
+test('automatic class selection falls back to the enabled class slots only', () => {
+  const { decode } = createTeamMenuDecoder();
+  const menu = decode('ShowMenu', textMenu(0x208, false, '#Terrorist_Select'));
+  if (!menu || menu.kind !== 't') assert.fail('Expected a class menu');
+  assert.equal(randomClassCommand(menu), 'menuselect 4');
+  assert.equal(randomClassCommand({ ...menu, slots: 0x200 }), undefined);
+  assert.equal(randomClassCommand({ ...menu, kind: 'team' }), undefined);
 });

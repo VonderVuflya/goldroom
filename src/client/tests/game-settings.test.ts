@@ -60,6 +60,7 @@ test('maps settings to engine commands and retains browser-only preferences', ()
     voiceEnabled: false,
     voiceVolume: 0,
     microphoneGain: 1.6,
+    microphoneDeviceId: 'external-usb-input',
   }));
   const commands = settingsCommands(saved);
   for (const command of [
@@ -73,7 +74,14 @@ test('maps settings to engine commands and retains browser-only preferences', ()
   assert.equal(saved.voiceEnabled, false);
   assert.equal(saved.voiceVolume, 0);
   assert.equal(saved.microphoneGain, 1.6);
+  assert.equal(saved.microphoneDeviceId, 'external-usb-input');
   assert.ok(commands.every((command) => !/^(?:voice|mic|richColors|screenWidth|widescreen)/.test(command)));
+});
+
+test('uses the system microphone for old settings and invalid device IDs', () => {
+  for (const raw of ['{}', '{"microphoneDeviceId":5}', '{"microphoneDeviceId":"default"}']) {
+    assert.equal(readSettings(raw).microphoneDeviceId, '');
+  }
 });
 
 test('rejects invalid new preferences independently', () => {
@@ -89,16 +97,12 @@ test('rejects invalid new preferences independently', () => {
   assert.deepEqual(readSettings('{"crosshairColor":["cyan"]}'), DEFAULT_SETTINGS);
 });
 
-test('uses the native enhanced renderer for dot and T shapes', () => {
-  const dot = settingsCommands(readSettings('{"crosshairShape":"dot","crosshairSize":"small"}'));
-  for (const command of ['xhair_enable 1', 'xhair_dot 1', 'xhair_t 0', 'xhair_size 0', 'xhair_thick 2']) {
-    assert.ok(dot.includes(command), command);
+test('all crosshair shapes use stock HUD dimensions', () => {
+  for (const preset of Object.values(CROSSHAIR_PRESETS)) {
+    const commands = settingsCommands({ ...DEFAULT_SETTINGS, ...preset });
+    assert.ok(commands.includes('xhair_enable 0'));
+    assert.ok(commands.includes(`cl_crosshair_size ${preset.crosshairSize}`));
   }
-  const tee = settingsCommands(readSettings('{"crosshairShape":"t","crosshairSize":"large","crosshairColor":"white","crosshairTranslucent":false}'));
-  for (const command of ['xhair_enable 1', 'xhair_dot 0', 'xhair_t 1', 'xhair_size 8', 'xhair_color "250 250 250 255"']) {
-    assert.ok(tee.includes(command), command);
-  }
-  assert.ok(settingsCommands(DEFAULT_SETTINGS).includes('xhair_enable 0'));
 });
 
 test('preserves selected crosshair presets and retains manual override values', () => {

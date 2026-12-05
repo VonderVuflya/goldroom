@@ -57,8 +57,7 @@
   gap: .9rem;
 }
 
-.team-picker-card,
-.team-picker-classes {
+.team-picker-card {
   --side-color: #b7d5fc;
   --side-edge: #475e7c;
   --side-ink: #172534;
@@ -75,6 +74,7 @@
 }
 
 .team-picker-card {
+  position: relative;
   display: flex;
   min-width: 0;
   flex-direction: column;
@@ -89,7 +89,7 @@
   display: grid;
   align-content: end;
   isolation: isolate;
-  min-height: clamp(7rem, 20vw, 12.5rem);
+  min-height: clamp(12.75rem, calc(24vw + 6.25rem), 21.25rem);
   padding: .8rem 1rem;
   border-bottom: 1px solid var(--side-edge);
   background-color: var(--side-banner);
@@ -146,16 +146,17 @@
 
 .team-picker-roster {
   flex: 1;
-  min-height: 4.3rem;
-  padding: .65rem 1rem;
+  min-height: 5.2rem;
+  padding: .78rem 1rem;
   color: var(--picker-paper);
+  line-height: 1.62;
 }
 
 .team-picker-roster-label {
   display: flex;
   justify-content: space-between;
   gap: .5rem;
-  margin: 0 0 .3rem;
+  margin: 0 0 .36rem;
   color: var(--side-color);
   font-size: .79rem;
   font-weight: 650;
@@ -227,10 +228,29 @@
   font: 700 .8rem/1.25 ui-monospace, monospace;
 }
 
-#team-picker .team-picker-join {
-  justify-content: space-between;
-  flex-direction: row-reverse;
-  margin: 0 .65rem .65rem;
+#team-picker .team-picker-card-action {
+  position: absolute;
+  inset: 0;
+  align-items: flex-start;
+  padding: .8rem 1rem;
+  border: 0;
+  background: transparent;
+}
+
+#team-picker .team-picker-card-action:not(:disabled):hover {
+  background: #fff1;
+}
+
+.team-picker-card:has(.team-picker-card-action:disabled) {
+  opacity: .7;
+}
+
+#team-picker .team-picker-card-action kbd {
+  padding: .16rem .25rem;
+  border: 1px solid var(--side-edge);
+  border-radius: .15rem;
+  background: var(--side-ink);
+  text-align: center;
 }
 
 .team-picker-alternatives {
@@ -238,12 +258,6 @@
   flex-wrap: wrap;
   gap: .65rem;
   margin-top: .9rem;
-}
-
-.team-picker-classes {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: .65rem;
 }
 
 .team-picker-generic {
@@ -259,8 +273,11 @@
 }
 
 @media (max-width: 32rem) {
-  .team-picker-teams,
-  .team-picker-classes {
+  .team-picker-teams {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .team-picker-banner {
+    min-height: clamp(9.75rem, 27vw, 12.5rem);
   }
 }

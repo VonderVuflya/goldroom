@@ -1,3 +1,5 @@
+import type { CrosshairSettings } from './crosshair';
+import { CROSSHAIR_COLORS, crosshairPreview } from './crosshair';
 import type { XashClientRuntime } from './goldroom-user-messages';
 import './hud-text-layer.css';
 
@@ -16,7 +18,7 @@ function digitRects(list: string) {
   return sheets;
 }
 
-export function createHudTextLayer(list: string) {
+export function createHudTextLayer(list: string, settings: () => CrosshairSettings) {
   const sheets = digitRects(list);
   const el = document.createElement('div');
   el.id = 'goldroom-game-labels';
@@ -46,6 +48,7 @@ export function createHudTextLayer(list: string) {
       try { return decoder.decode(heap.subarray(pointer, pointer + end)); }
       catch { return legacy.decode(heap.subarray(pointer, pointer + end)); }
     }
+    const canvas = document.querySelector<HTMLCanvasElement>('#canvas')!;
     function draw(text: string, x: number, y: number, size: number, color: string) {
       if (!frame || n >= 512 || !text || size < 1) return false;
       let node = nodes[n++];
@@ -58,6 +61,32 @@ export function createHudTextLayer(list: string) {
       if (node.textContent !== text) node.textContent = text;
       if (node.hidden) node.hidden = false;
       return true;
+    }
+    // Stock weapon HUD draws four centred arm rectangles using FillRGBA or
+    // FillRGBABlend. Shape these in the same HUD coordinates as the stock cross.
+    // Scope overlays and weapons without a crosshair never emit these arms.
+    const colors = new Map(Object.entries(CROSSHAIR_COLORS).map(([key, value]) => [key, value.split(' ').map(Number)]));
+    for (const slot of [11, 130]) {
+      hook(slot, 'viiiiiiii', original => (x, y, w, h, r, g, b, a) => {
+        const style = settings();
+        if (frame && style.crosshairShape !== 'cross') {
+          const cx = Math.floor(width / 2), cy = Math.floor(height / 2);
+          const horizontal = y === cy && h === 1 && x !== cx && w > 0;
+          const vertical = x === cx && w === 1 && y !== cy && h > 0;
+          const color = colors.get(style.crosshairColor)!;
+          const reticleColor = (r === color[0] && g === color[1] && b === color[2]) ||
+            (r === 250 && g === 50 && b === 50); // Night vision uses a red reticle.
+          if ((horizontal || vertical) && reticleColor) {
+            if (style.crosshairShape === 'dot') {
+              if (!horizontal || x > cx) return 0;
+              const size = crosshairPreview(style).thickness;
+              return original(cx - Math.floor(size / 2), cy - Math.floor(size / 2), size, size, r, g, b, a);
+            }
+            if (vertical && y < cy) return 0;
+          }
+        }
+        return original(x, y, w, h, r, g, b, a);
+      });
     }
     hook(0, 'ii', original => pointer => {
       const handle = original(pointer);
@@ -101,7 +130,6 @@ export function createHudTextLayer(list: string) {
           draw(String.fromCharCode(ch), x, y, line, `rgb(${r},${g},${b})`)) return glyphWidths[ch];
       return original(x, y, ch, r, g, b);
     });
-    const canvas = document.querySelector<HTMLCanvasElement>('#canvas')!;
     rt.replaceFunction(redrawIndex, (time, intermission) => {
       if (!active) return redraw(time, intermission);
       const save = rt.stackSave();

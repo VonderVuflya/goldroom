@@ -1,3 +1,4 @@
+import { installMicrophoneSettings } from './game-microphone-ui';
 import { CROSSHAIR_PRESETS, DEFAULT_SETTINGS, crosshairPreview, readSettings, setCrosshairPreset, type GameSettings } from './game-settings';
 
 export interface PlayerNameSettings {
@@ -68,6 +69,7 @@ export function installGameSettingsUI(
   const voiceFields = document.querySelector<HTMLFieldSetElement>('#game-voice-settings')!;
   voiceFields.hidden = !hasVoice;
   document.getElementById('game-voice-unavailable')!.hidden = hasVoice;
+  const microphone = hasVoice ? installMicrophoneSettings(voiceFields, getSettings) : undefined;
 
   for (const key of Object.keys(CROSSHAIR_PRESETS) as CrosshairPreset[]) {
     const preset = CROSSHAIR_PRESETS[key];
@@ -97,6 +99,7 @@ export function installGameSettingsUI(
 
   function display(): void {
     const settings = getSettings();
+    microphone?.display();
     for (const field of fields) {
       const value = settings[field.name as keyof GameSettings];
       if (field instanceof HTMLInputElement && field.type === 'checkbox') {
@@ -134,6 +137,8 @@ export function installGameSettingsUI(
       tab.setAttribute('aria-selected', String(selected));
       panels[position].hidden = !selected;
     }
+    if (panels[index].id === 'settings-sound') microphone?.open();
+    else microphone?.close();
     tabs[index].focus();
   }
 
@@ -159,8 +164,9 @@ export function installGameSettingsUI(
   function open(): HTMLButtonElement {
     nameInput.value = playerName.get();
     nameStatus.textContent = '';
+    if (panels[selectedTab].id === 'settings-sound') microphone?.open();
     return tabs[selectedTab];
   }
 
-  return { display, handleKeydown, open };
+  return { display, handleKeydown, open, close: () => microphone?.close() };
 }

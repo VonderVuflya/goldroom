@@ -51,6 +51,7 @@ export function installGameMenu(
   const settingsUI = installGameSettingsUI(playerName, Boolean(voice), () => settings, applySettings);
 
   function showPage(next: MenuPage, focus: HTMLElement): void {
+    if (page === 'settings' && next !== 'settings') settingsUI.close();
     page = next;
     dialog.dataset.page = next;
     for (const section of ['home', 'settings', 'leave'] as const) {
@@ -123,6 +124,7 @@ export function installGameMenu(
   }
 
   function closeMenu(relock = true): void {
+    settingsUI.close();
     dialog.close();
     canvas.focus({ preventScroll: true });
     trigger.hidden = !active || document.pointerLockElement === canvas;
@@ -150,6 +152,10 @@ export function installGameMenu(
     event.preventDefault();
     event.stopImmediatePropagation();
     return true;
+  }
+
+  function isInteractiveTarget(target: EventTarget | null): boolean {
+    return target instanceof Element && Boolean(target.closest('input, textarea, select, button, [contenteditable]'));
   }
 
   window.addEventListener('keydown', (event) => {
@@ -186,10 +192,10 @@ export function installGameMenu(
       event.stopImmediatePropagation();
     } else {
       if (event.isTrusted && !event.repeat) voice?.unlockPlayback();
-      if (voice?.enabled && !consoleOpen && event.isTrusted && event.code === 'KeyV' &&
+      if (voice?.acceptsPushToTalk && !consoleOpen && event.isTrusted && event.code === 'KeyV' &&
           (!event.repeat || voiceKeyHandled) &&
           !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing &&
-          !(event.target instanceof Element && event.target.closest('input, textarea, select, button, [contenteditable]'))) {
+          !isInteractiveTarget(event.target)) {
         event.preventDefault();
         event.stopImmediatePropagation();
         voiceKeyHandled = true;
@@ -229,6 +235,9 @@ export function installGameMenu(
   }, true);
   window.addEventListener('mouseup', (event) => heldButtons.delete(event.button), true);
   window.addEventListener('blur', releaseInput);
+  document.addEventListener('focusin', (event) => {
+    if (voiceKeyHandled && isInteractiveTarget(event.target)) voice?.release();
+  });
   window.addEventListener('pagehide', () => voice?.release());
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) voice?.release();
@@ -346,5 +355,5 @@ export function installGameMenu(
     if (chat.open) { chatLocked = false; chat.close(); }
     return relock;
   }
-  return { init, setActive, setAdmin, suspend };
+  return { init, setActive, setAdmin, suspend, getSettings: () => settings };
 }

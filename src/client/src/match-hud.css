@@ -6,6 +6,7 @@
   --hud-ct: #a9def8;
   --hud-t: #ffce8b;
   --hud-inset: clamp(.55rem, 1.6vw, 1.15rem);
+  --hud-board-top: max(.5rem, env(safe-area-inset-top));
   position: fixed;
   inset: 0;
   z-index: 2;
@@ -22,32 +23,39 @@
 
 .match-hud-board {
   position: absolute;
-  top: max(.5rem, env(safe-area-inset-top));
+  top: var(--hud-board-top);
   left: 50%;
   display: grid;
-  grid-template-columns: minmax(6.6rem, 1fr) minmax(5.5rem, auto) minmax(6.6rem, 1fr);
+  grid-template-columns: minmax(0, max-content) auto auto auto minmax(0, max-content);
+  align-items: center;
+  gap: .3rem;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100% - max(var(--hud-inset), env(safe-area-inset-left)) - max(var(--hud-inset), env(safe-area-inset-right)));
+  padding: .18rem .3rem;
   transform: translateX(-50%);
   border: 1px solid var(--hud-edge);
-  border-radius: .55rem;
+  border-radius: .3rem;
   background: var(--hud-panel);
   box-shadow: 0 .25rem .75rem #12140e72;
   font-variant-numeric: tabular-nums;
-  overflow: hidden;
-}
-
-.match-hud-team,
-.match-hud-clock {
-  padding: .36rem .7rem .44rem;
   white-space: nowrap;
 }
 
 .match-hud-team {
-  display: grid;
-  grid-template-columns: auto auto;
-  align-items: baseline;
-  justify-content: center;
-  column-gap: .35rem;
-  border-top: 2px solid currentColor;
+  display: contents;
+}
+
+.match-hud-team[data-team='ct'] {
+  --hud-tile: #284c68;
+  --hud-tile-edge: #658eae;
+  --hud-tile-ink: #c3e6ff;
+}
+
+.match-hud-team[data-team='t'] {
+  --hud-tile: #583b29;
+  --hud-tile-edge: #a57652;
+  --hud-tile-ink: #f6cfaa;
 }
 
 .match-hud [data-team='ct'],
@@ -60,79 +68,75 @@
   color: var(--hud-t, #ffce8b);
 }
 
-.match-hud-team-name,
-.match-hud-phase,
-.match-hud-alive {
-  font-size: .76rem;
+.match-hud-score,
+.match-hud-time {
+  font-size: clamp(1.02rem, 2.4vw, 1.35rem);
+  font-weight: 750;
+  line-height: 1;
 }
 
-.match-hud-alive {
-  grid-column: span 2;
-  color: var(--hud-muted);
+.match-hud-score {
+  min-width: 1em;
   text-align: center;
 }
 
-.match-hud-score,
-.match-hud-time {
-  font-size: 1.6rem;
-  line-height: 1.12;
-}
-
-.match-hud-time {
-  font-size: 1.75rem;
-}
-
 .match-hud-markers {
-  grid-column: span 2;
   display: flex;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: .16rem;
-  width: 5.2rem;
-  min-height: .29rem;
-  margin: .2rem auto 0;
+  gap: clamp(.06rem, .4vw, .15rem);
+  min-width: 0;
 }
 
 .match-hud-marker {
+  position: relative;
   box-sizing: border-box;
-  width: .48rem;
-  height: .29rem;
-  border: 1px solid currentColor;
-  border-radius: 1px;
+  width: clamp(.82rem, 1.7vw, 1.25rem);
+  height: clamp(1rem, 1.8vw, 1.38rem);
+  border: 1px solid var(--hud-tile-edge);
+  border-radius: .13rem;
+  background: var(--hud-tile);
+  color: var(--hud-tile-ink);
 }
 
-.match-hud-marker[data-life='alive'] {
+.match-hud-marker::before {
+  position: absolute;
+  inset: 9% 12%;
   background: currentColor;
+  clip-path: polygon(43% 3%, 57% 3%, 68% 14%, 68% 31%, 58% 43%, 58% 50%, 77% 56%, 90% 72%, 95% 100%, 5% 100%, 10% 72%, 23% 56%, 42% 50%, 42% 43%, 32% 31%, 32% 14%);
+  content: '';
 }
 
 .match-hud-marker[data-life='dead'] {
-  border-color: #9c97856b;
-  background: #9c978526;
+  border-color: #777a76;
+  background: #383b39;
+  color: #777a76;
+}
+
+.match-hud-marker[data-life='dead']::after {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(45deg, transparent calc(50% - .6px), #dedfd7 50%, transparent calc(50% + .6px)),
+    linear-gradient(-45deg, transparent calc(50% - .6px), #dedfd7 50%, transparent calc(50% + .6px));
+  content: '';
 }
 
 .match-hud-marker[data-life='unknown'] {
-  border-color: #d3ccb7;
-  border-style: dotted;
+  border-style: dashed;
+  background: transparent;
+  color: var(--hud-tile-edge);
 }
 
 .match-hud-clock {
   display: grid;
-  justify-items: center;
-  align-content: center;
+  place-items: center;
+  padding: .23rem .42rem;
   border-inline: 1px solid #525341;
   background: #141711c9;
-}
-
-.match-hud-phase {
-  color: var(--hud-muted);
+  text-align: center;
 }
 
 .match-hud-clock[data-clock='bomb'] {
   background: #41251b;
-  color: #ffd1a4;
-}
-
-.match-hud-clock[data-clock='bomb'] .match-hud-phase {
   color: #ffd1a4;
 }
 
@@ -148,7 +152,7 @@
 
 .match-hud-feed {
   position: absolute;
-  top: max(4.5rem, calc(env(safe-area-inset-top) + 3.8rem));
+  top: calc(var(--hud-board-top) + 2.65rem);
   right: max(var(--hud-inset), env(safe-area-inset-right));
   width: min(27rem, 57vw);
   justify-items: end;
@@ -247,19 +251,6 @@
   font: 500 .85rem/1.45 system-ui, sans-serif;
 }
 
-body > #game-voice-status {
-  inset: auto max(.7rem, env(safe-area-inset-right)) max(4.25rem, calc(env(safe-area-inset-bottom) + 2.8rem)) auto;
-  max-width: min(13rem, 36vw);
-  transform: none;
-}
-
 @media (max-width: 500px) {
-  .match-hud-board { grid-template-columns: minmax(3.4rem, 1fr) minmax(3.6rem, auto) minmax(3.4rem, 1fr); }
-  .match-hud-team, .match-hud-clock { padding-inline: .33rem; }
-  .match-hud-markers { width: 2.85rem; }
-  .match-hud-marker { width: .34rem; height: .25rem; }
-  .match-hud-score, .match-hud-time { font-size: 1.12rem; }
-  .match-hud-team-name, .match-hud-phase, .match-hud-alive { font-size: .61rem; }
-  .match-hud-feed { top: max(4rem, calc(env(safe-area-inset-top) + 3.5rem)); }
   .match-hud-chat { width: min(27rem, 72vw); }
 }

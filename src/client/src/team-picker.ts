@@ -1,5 +1,5 @@
 import './team-picker.css';
-import { createTeamMenuDecoder, teamMenuCommand, type ServerMenu } from './team-menu-protocol';
+import { createTeamMenuDecoder, randomClassCommand, teamMenuCommand, type ServerMenu } from './team-menu-protocol';
 
 type Side = 'ct' | 't';
 
@@ -14,8 +14,8 @@ interface PickerOptions {
 }
 
 const sides = {
-  ct: { name: 'Спецназ', short: 'CT', slot: 2, classes: ['SEAL Team 6', 'GSG 9', 'SAS', 'GIGN', 'Спецназ'] },
-  t: { name: 'Террористы', short: 'T', slot: 1, classes: ['Phoenix', 'Elite Crew', 'Arctic Avengers', 'Guerrilla Warfare', 'Militia'] },
+  ct: { name: 'Спецназ', short: 'CT', slot: 2 },
+  t: { name: 'Террористы', short: 'T', slot: 1 },
 };
 
 function shortcut(slot: number): HTMLElement {
@@ -51,8 +51,13 @@ function createSide(side: Side, choose: (slot: number) => void) {
       <ul aria-label="Игроки команды"></ul>
       <p class="team-picker-roster-empty">Пока нет игроков</p>
     </div>`;
-  const button = createChoice(`Играть за команду ${short}`, slot, choose);
-  button.className = 'team-picker-join';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'team-picker-card-action';
+  button.setAttribute('aria-label', `Выбрать команду «${name}»`);
+  button.setAttribute('aria-keyshortcuts', String(slot));
+  button.append(shortcut(slot));
+  button.addEventListener('click', () => choose(slot));
   card.append(button);
   return {
     card, button,
@@ -76,7 +81,6 @@ export function installTeamPicker(runCommand: (command: string) => void, options
     </header>
     <div class="team-picker-teams"></div>
     <footer class="team-picker-alternatives"></footer>
-    <div class="team-picker-classes" hidden></div>
     <div class="team-picker-generic" hidden></div>`;
   document.body.append(dialog);
 
@@ -84,7 +88,6 @@ export function installTeamPicker(runCommand: (command: string) => void, options
   const closeButton = dialog.querySelector<HTMLButtonElement>('.team-picker-close')!;
   const teams = dialog.querySelector<HTMLElement>('.team-picker-teams')!;
   const alternatives = dialog.querySelector<HTMLElement>('.team-picker-alternatives')!;
-  const classes = dialog.querySelector<HTMLElement>('.team-picker-classes')!;
   const generic = dialog.querySelector<HTMLElement>('.team-picker-generic')!;
   const cards = { ct: createSide('ct', choose), t: createSide('t', choose) };
   const auto = createChoice('Автовыбор', 5, choose);
@@ -98,11 +101,11 @@ export function installTeamPicker(runCommand: (command: string) => void, options
   let expiry: number | undefined;
   let restorePointer = false;
 
-  function close(relock: boolean, continuing = false): void {
+  function close(relock: boolean): void {
     window.clearTimeout(expiry);
     current = undefined;
     const shouldRelock = restorePointer && relock;
-    if (!continuing) restorePointer = false;
+    restorePointer = false;
     if (!dialog.open) return;
     dialog.close();
     canvas.focus({ preventScroll: true });
@@ -115,9 +118,7 @@ export function installTeamPicker(runCommand: (command: string) => void, options
     if (!current) return;
     const command = teamMenuCommand(current, slot);
     if (!command) return;
-    // The following class menu must be authorized by the server, including for automatic team selection.
-    const awaitingClass = current.kind === 'team' && (slot === 1 || slot === 2 || slot === 5);
-    close(!awaitingClass, awaitingClass);
+    close(true);
     runCommand(command);
   }
 
@@ -130,7 +131,6 @@ export function installTeamPicker(runCommand: (command: string) => void, options
     closeButton.hidden = menu.kind === 'generic' || !teamMenuCommand(menu, 10);
     teams.hidden = !isTeam;
     alternatives.hidden = !isTeam;
-    classes.hidden = menu.kind !== 'ct' && menu.kind !== 't';
     generic.hidden = menu.kind !== 'generic';
     if (menu.kind === 'team') {
       title.textContent = 'Выберите команду';
@@ -152,17 +152,6 @@ export function installTeamPicker(runCommand: (command: string) => void, options
         paragraph.textContent = row.text;
         return paragraph;
       }));
-    } else {
-      const { name, classes: choices } = sides[menu.kind];
-      const cz = Boolean(teamMenuCommand(menu, 6));
-      title.textContent = `Выберите класс — ${name}`;
-      classes.dataset.side = menu.kind;
-      classes.replaceChildren();
-      for (let slot = 1; slot <= (cz ? 6 : 5); slot++) {
-        if (!teamMenuCommand(menu, slot)) continue;
-        const label = slot === (cz ? 6 : 5) ? 'Случайный класс' : choices[slot - 1];
-        classes.append(createChoice(label, slot, choose));
-      }
     }
 
     if (!dialog.open) {
@@ -258,6 +247,17 @@ export function installTeamPicker(runCommand: (command: string) => void, options
       if (menu.kind === 'native' || menu.kind === 'close') {
         close(false);
         return false;
+      }
+      if (menu.kind === 'ct' || menu.kind === 't') {
+        current = menu;
+        // The engine delivers this packet from inside its native message handler.
+        queueMicrotask(() => {
+          if (current !== menu) return;
+          close(true);
+          const command = randomClassCommand(menu);
+          if (command) runCommand(command);
+        });
+        return true;
       }
       show(menu);
       return true;

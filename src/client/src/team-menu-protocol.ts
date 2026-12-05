@@ -127,3 +127,13 @@ export function teamMenuCommand(menu: ServerMenu, slot: number): string | undefi
   if (menu.format === 'text' || slot === 10) return `menuselect ${slot}`;
   return `${menu.kind === 'team' ? 'jointeam' : 'joinclass'} ${slot}`;
 }
+
+export function randomClassCommand(menu: ServerMenu): string | undefined {
+  if (menu.kind !== 'ct' && menu.kind !== 't') return undefined;
+  // Condition Zero adds one class and moves the game's random choice from 5 to 6.
+  const randomChoice = teamMenuCommand(menu, 6) ?? teamMenuCommand(menu, 5);
+  if (randomChoice) return randomChoice;
+  const available = [1, 2, 3, 4].filter(slot => menu.slots & (1 << (slot - 1)));
+  if (!available.length) return undefined;
+  return teamMenuCommand(menu, available[Math.floor(Math.random() * available.length)]);
+}

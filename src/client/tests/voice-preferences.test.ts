@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import { DEFAULT_SETTINGS } from '../src/game-settings.ts';
 import { GameVoice } from '../src/voice.ts';
 
 const local = 'A'.repeat(43);
 const remote = 'B'.repeat(43);
 
-function fromBrowser(t: TestContext, getUserMedia: () => Promise<MediaStream>) {
+function fromBrowser(t: TestContext, getUserMedia: (constraints: MediaStreamConstraints) => Promise<MediaStream>) {
   const gains: Gain[] = [];
   const scheduled: BufferSource[] = [];
+  const worklets: Worklet[] = [];
 
   class AudioNode {
     connectedTo?: AudioNode;
@@ -30,14 +32,17 @@ function fromBrowser(t: TestContext, getUserMedia: () => Promise<MediaStream>) {
     createBufferSource() { return new BufferSource(); }
     createMediaStreamSource() { return new AudioNode(); }
   }
-  class Worklet extends AudioNode { port = { postMessage() {}, close() {} }; }
+  class Worklet extends AudioNode {
+    port = { onmessage: undefined as ((event: { data: ArrayBuffer }) => void) | undefined, postMessage() {}, close() {} };
+    constructor() { super(); worklets.push(this); }
+  }
   class RelaySocket {
     static OPEN = 1;
     readyState = RelaySocket.OPEN;
     onmessage?: (event: { data: unknown }) => void;
     send() {}
     close() {}
-    state(muted = false) { this.onmessage?.({ data: JSON.stringify({ type: 'state', enabled: true, muted, connectionId: local }) }); }
+    state(muted = false, enabled = true) { this.onmessage?.({ data: JSON.stringify({ type: 'state', enabled, muted, connectionId: local }) }); }
     frame() {
       const data = new ArrayBuffer(683);
       new Uint8Array(data).set(new TextEncoder().encode(remote));
@@ -57,11 +62,12 @@ function fromBrowser(t: TestContext, getUserMedia: () => Promise<MediaStream>) {
   }
 
   const socket = new RelaySocket();
-  const status = { dataset: {}, hidden: true, textContent: '' };
+  const statusText = { textContent: '' };
+  const status = { dataset: {} as DOMStringMap, hidden: true, querySelector: () => statusText };
   const voice = new GameVoice(status as unknown as HTMLElement);
   voice.setSession(() => socket as unknown as WebSocket);
   socket.state();
-  return { voice, socket, status, gains, scheduled };
+  return { voice, socket, status, gains, scheduled, worklets };
 }
 
 function fakeStream() {
@@ -81,7 +87,7 @@ test('disabling voice cancels pending capture and stops queued playback despite 
   voice.press();
   assert.equal(requests, 1);
 
-  voice.setPreferences({ voiceEnabled: false, voiceVolume: 1, microphoneGain: 1 });
+  voice.setPreferences({ ...DEFAULT_SETTINGS, voiceEnabled: false });
   assert.equal(voice.enabled, false);
   assert.equal(status.hidden, true);
   assert.equal(scheduled[0].stopped, true);
@@ -96,11 +102,31 @@ test('disabling voice cancels pending capture and stops queued playback despite 
   assert.equal(requests, 1);
 });
 
+test('PTT requests the selected microphone and discards a pending stream when the selection changes', async (t) => {
+  const { stream, track } = fakeStream();
+  let grantMicrophone!: (stream: MediaStream) => void;
+  const pendingMicrophone = new Promise<MediaStream>((resolve) => { grantMicrophone = resolve; });
+  const constraints: MediaStreamConstraints[] = [];
+  const { voice } = fromBrowser(t, (options) => { constraints.push(options); return pendingMicrophone; });
+
+  voice.setPreferences({ ...DEFAULT_SETTINGS, microphoneDeviceId: 'usb-microphone' });
+  voice.press();
+  assert.deepEqual((constraints[0].audio as MediaTrackConstraints).deviceId, { exact: 'usb-microphone' });
+  voice.setPreferences(DEFAULT_SETTINGS);
+  grantMicrophone(stream);
+  await pendingMicrophone;
+  assert.equal(track.stopped, true);
+
+  voice.press();
+  assert.equal((constraints[1].audio as MediaTrackConstraints).deviceId, undefined);
+  voice.release();
+});
+
 test('playback volume and microphone gain update live without bypassing server mute', async (t) => {
   const { stream, track } = fakeStream();
   let requests = 0;
   const { voice, socket, gains, scheduled } = fromBrowser(t, async () => { requests++; return stream; });
-  voice.setPreferences({ voiceEnabled: true, voiceVolume: .2, microphoneGain: 1.8 });
+  voice.setPreferences({ ...DEFAULT_SETTINGS, voiceVolume: .2, microphoneGain: 1.8 });
   voice.unlockPlayback();
   socket.frame();
   assert.equal(scheduled[0].connectedTo, gains[0]);
@@ -109,7 +135,7 @@ test('playback volume and microphone gain update live without bypassing server m
   voice.press();
   await new Promise<void>((complete) => setImmediate(complete));
   assert.equal(gains[1]?.gain.value, 1.8);
-  voice.setPreferences({ voiceEnabled: true, voiceVolume: .7, microphoneGain: .4 });
+  voice.setPreferences({ ...DEFAULT_SETTINGS, voiceVolume: .7, microphoneGain: .4 });
   assert.deepEqual(gains.map((node) => node.gain.value), [.7, .4]);
 
   socket.state(true);
@@ -118,4 +144,66 @@ test('playback volume and microphone gain update live without bypassing server m
   assert.equal(requests, 1);
   socket.frame();
   assert.equal(scheduled.length, 2);
+});
+
+test('voice indicator stays hidden until a frame is sent and clears when V is released', async (t) => {
+  const { stream, track } = fakeStream();
+  const { voice, status, worklets } = fromBrowser(t, async () => stream);
+  assert.equal(status.hidden, true);
+  voice.press();
+  assert.equal(status.hidden, true);
+  await new Promise<void>((complete) => setImmediate(complete));
+  assert.equal(status.hidden, true);
+  worklets[0].port.onmessage?.({ data: new ArrayBuffer(640) });
+  assert.equal(status.hidden, false);
+  assert.equal(status.dataset.state, 'speaking');
+  voice.release();
+  assert.equal(status.hidden, true);
+  assert.equal(track.stopped, true);
+  worklets[0].port.onmessage?.({ data: new ArrayBuffer(640) });
+  assert.equal(status.hidden, true);
+});
+
+test('the crossed speaker is shown only while V is held in disabled or muted rooms', (t) => {
+  let requests = 0;
+  const { voice, socket, status } = fromBrowser(t, async () => {
+    requests++;
+    return fakeStream().stream;
+  });
+  for (const [muted, enabled] of [[false, false], [true, true]]) {
+    socket.state(muted, enabled);
+    assert.equal(status.hidden, true);
+    voice.press();
+    assert.equal(status.hidden, false);
+    assert.equal(status.dataset.state, 'blocked');
+    voice.release();
+    assert.equal(status.hidden, true);
+  }
+  assert.equal(requests, 0);
+});
+
+test('a permission rejection after release leaves the indicator hidden', async (t) => {
+  let denyMicrophone!: (error: DOMException) => void;
+  const pendingMicrophone = new Promise<MediaStream>((_, reject) => { denyMicrophone = reject; });
+  const { voice, status } = fromBrowser(t, () => pendingMicrophone);
+  voice.press();
+  voice.release();
+  denyMicrophone(new DOMException('Denied', 'NotAllowedError'));
+  await new Promise<void>((complete) => setImmediate(complete));
+  assert.equal(status.hidden, true);
+});
+
+test('moderation stops a live transmission and replaces green with the crossed speaker until release', async (t) => {
+  const { stream, track } = fakeStream();
+  const { voice, socket, status, worklets } = fromBrowser(t, async () => stream);
+  voice.press();
+  await new Promise<void>((complete) => setImmediate(complete));
+  worklets[0].port.onmessage?.({ data: new ArrayBuffer(640) });
+  socket.state(true);
+  assert.equal(track.stopped, true);
+  assert.equal(status.dataset.state, 'blocked');
+  worklets[0].port.onmessage?.({ data: new ArrayBuffer(640) });
+  assert.equal(status.dataset.state, 'blocked');
+  voice.release();
+  assert.equal(status.hidden, true);
 });

@@ -40,23 +40,25 @@ function labeledList(className: string, label: string): HTMLOListElement {
 function makeTeam(side: 'ct' | 't') {
   const container = node('div', 'match-hud-team');
   container.dataset.team = side;
-  const name = node('span', 'match-hud-team-name', side.toUpperCase());
-  const score = node('strong', 'match-hud-score', '—');
-  const alive = node('span', 'match-hud-alive', '—');
+  const score = node('span', 'match-hud-score', '—');
+  score.setAttribute('role', 'group');
+  score.setAttribute('aria-label', side === 'ct' ? 'Счёт спецназа' : 'Счёт террористов');
   const markers = node('span', 'match-hud-markers');
-  markers.setAttribute('aria-hidden', 'true');
-  container.append(name, score, alive, markers);
+  markers.setAttribute('role', 'img');
+  container.append(...(side === 'ct' ? [markers, score] : [score, markers]));
 
-  let markerKey = '';
-  function updatePlayers(players: MatchRoster['players'], rosterReceived: boolean): void {
-    const unknown = players.filter(player => player.alive === null).length;
-    const count = players.filter(player => player.alive).length;
-    replaceText(alive, `${rosterReceived && !unknown ? count : '—'} в живых`);
+  let markerKey: string | undefined;
+  function updatePlayers(players: MatchRoster['players']): void {
     const states = [...players].sort((a, b) => a.slot - b.slot).map(player =>
       player.alive === null ? 'unknown' : player.alive ? 'alive' : 'dead');
     const key = states.join(',');
     if (markerKey === key) return;
     markerKey = key;
+    const alive = states.filter(life => life === 'alive').length;
+    const dead = states.filter(life => life === 'dead').length;
+    const unknown = states.length - alive - dead;
+    const name = side === 'ct' ? 'Спецназ' : 'Террористы';
+    markers.setAttribute('aria-label', `${name}. В живых: ${alive}, погибли: ${dead}${unknown ? `, состояние неизвестно: ${unknown}` : ''}`);
     markers.replaceChildren(...states.map(life => {
       const marker = node('span', 'match-hud-marker');
       marker.dataset.life = life;
@@ -146,9 +148,10 @@ export function installMatchHud(options: MatchHudOptions = {}) {
   const ct = makeTeam('ct');
   const t = makeTeam('t');
   const clock = node('div', 'match-hud-clock');
+  clock.setAttribute('role', 'group');
+  clock.setAttribute('aria-label', 'Время раунда');
   const timer = node('strong', 'match-hud-time', '—:—');
-  const phase = node('span', 'match-hud-phase', 'Раунд');
-  clock.append(timer, phase);
+  clock.append(timer);
   board.append(ct.container, clock, t.container);
 
   const feed = labeledList('match-hud-feed', 'Устранения');
@@ -195,14 +198,16 @@ export function installMatchHud(options: MatchHudOptions = {}) {
     for (const [side, team] of [['ct', ct], ['t', t]] as const) {
       const players = roster.players.filter(player => player.team === side);
       replaceText(team.score, String(roster.scores[side] ?? '—'));
-      team.updatePlayers(players, roster.players.length > 0);
+      team.updatePlayers(players);
     }
 
     const now = performance.now();
     const { clock: mode, seconds, kills, messages } = state.view(now);
-    clock.dataset.clock = mode;
+    if (clock.dataset.clock !== mode) {
+      clock.dataset.clock = mode;
+      clock.setAttribute('aria-label', mode === 'bomb' ? 'Время до взрыва' : 'Время раунда');
+    }
     replaceText(timer, timeText(seconds));
-    replaceText(phase, mode === 'bomb' ? 'Бомба' : 'Раунд');
     renderFeed(kills);
 
     const latestNotice = messages.filter(message => message.notice && now - message.at < 4400).at(-1);

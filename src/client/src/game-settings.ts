@@ -45,6 +45,7 @@ export interface GameSettings extends CrosshairSettings {
   voiceEnabled: boolean;
   voiceVolume: number;
   microphoneGain: number;
+  microphoneDeviceId: string;
 }
 
 export const DEFAULT_SETTINGS: Readonly<GameSettings> = {
@@ -76,6 +77,7 @@ export const DEFAULT_SETTINGS: Readonly<GameSettings> = {
   voiceEnabled: true,
   voiceVolume: 1,
   microphoneGain: 1,
+  microphoneDeviceId: '',
 };
 
 function bounded(value: unknown, min: number, max: number, fallback: number): number {
@@ -128,6 +130,8 @@ export function readSettings(raw: string | null): GameSettings {
       voiceEnabled: flag('voiceEnabled', defaults.voiceEnabled),
       voiceVolume: bounded(values.voiceVolume, 0, 1, defaults.voiceVolume),
       microphoneGain: bounded(values.microphoneGain, 0, 2, defaults.microphoneGain),
+      microphoneDeviceId: typeof values.microphoneDeviceId === 'string' && values.microphoneDeviceId !== 'default'
+        ? values.microphoneDeviceId : defaults.microphoneDeviceId,
     };
   } catch {
     return { ...defaults };

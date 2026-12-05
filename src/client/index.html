@@ -67,7 +67,15 @@
       </div>
     </div>
     <canvas id="canvas" tabindex="-1"></canvas>
-    <p id="game-voice-status" lang="ru" role="status" hidden></p>
+    <div id="game-voice-status" lang="ru" role="status" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 9h4l5-4v14l-5-4H3z" />
+        <path class="game-voice-waves" d="M15.5 9a4 4 0 0 1 0 6m2.8-8.8a8 8 0 0 1 0 11.6" />
+        <path class="game-voice-slash" d="m3 3 18 18" />
+      </svg>
+      <span></span>
+    </div>
     <dialog id="game-chat" lang="ru" aria-labelledby="game-chat-label">
       <form method="dialog">
         <label id="game-chat-label" for="game-chat-text">Общий чат</label>
@@ -223,9 +231,19 @@
               <label class="game-setting game-setting-range">Громкость игроков <span data-value-for="voiceVolume" aria-hidden="true"></span>
                 <input type="range" name="voiceVolume" min="0" max="1" step="0.05" />
               </label>
+              <label class="game-setting">Микрофон
+                <select name="microphoneDeviceId">
+                  <option value="">По умолчанию в системе</option>
+                </select>
+              </label>
               <label class="game-setting game-setting-range">Усиление микрофона <span data-value-for="microphoneGain" aria-hidden="true"></span>
                 <input type="range" name="microphoneGain" min="0" max="2" step="0.05" />
               </label>
+              <div class="game-microphone-test">
+                <button id="game-microphone-test" type="button">Проверить микрофон</button>
+                <meter id="game-microphone-level" min="0" max="1" value="0" aria-label="Уровень микрофона" hidden></meter>
+              </div>
+              <p id="game-microphone-status" class="game-setting-help" role="status" hidden></p>
               <p class="game-setting-help">Удерживайте V, чтобы говорить.</p>
             </fieldset>
             <p id="game-voice-unavailable" class="game-setting-help" hidden>Голосовой чат в этом матче недоступен.</p>
