@@ -10,6 +10,11 @@ import { readSettings, SETTINGS_KEY } from './game-settings';
 import { installKeybindings } from './keybindings';
 import { getGameFiles } from './gamefiles';
 import { showDesktop, updateProgress, updateStatus } from './desktop';
+import { installMatchHud } from './match-hud';
+import { installTeamPicker } from './team-picker';
+import { createHudTextLayer } from './hud-text-layer';
+import { loadHudArt } from './hud-art';
+import { loadGameText } from './game-text';
 import { createPlayerName } from './player';
 import { GameVoice } from './voice';
 import type { Xash3DWebRTC } from './webrtc';
@@ -203,16 +208,39 @@ function start(
   const initialName = playerName.save();
   const nativeUI = engine.em!.Module as GoldroomUI;
   const runCommand = (command: string) => engine.Cmd_ExecuteString(command);
-  const menu = installGameMenu(runCommand, nativeUI, credentials ? voice : undefined, () => {
+  const readAsset = (path: string) => engine.em!.FS.readFile('/rodir/' + path);
+  const localize = loadGameText(readAsset);
+  let atlas = '';
+  try { atlas = new TextDecoder().decode(readAsset('cstrike/sprites/hud.txt')); } catch { /* Optional sprite atlas. */ }
+  const gameLabels = createHudTextLayer(atlas);
+  nativeUI.installGoldroomHudText = gameLabels.install;
+  const weaponIcon = loadHudArt(path => readAsset('cstrike/' + path));
+  let menu: ReturnType<typeof installGameMenu>;
+  const picker = installTeamPicker(runCommand, { beforeOpen: () => menu.suspend(), localize });
+  const hud = installMatchHud({
+    getPlayerInfo: slot => nativeUI.getGoldroomPlayerInfo?.(slot),
+    onRoster: roster => picker.updateRoster(roster),
+    localize, weaponIcon,
+  });
+  nativeUI.onGoldroomUserMessage = (name, payload) => {
+    const picked = picker.handleMessage(name, payload);
+    return picked || hud.onUserMessage(name, payload);
+  };
+  menu = installGameMenu(runCommand, nativeUI, credentials ? voice : undefined, () => {
     finish('Вы вышли из матча.');
     engine.Cmd_ExecuteString('disconnect');
     rejoin(mounted?.map ?? room.map, password, false);
   }, {
     get: playerName.get,
     set: (value) => playerName.rename(value, runCommand),
+  }, {
+    teamOpen: () => picker.open,
+    chatOpen: value => hud.setChatOpen(value),
+    showChat: value => hud.setShowChat(value),
   });
   let finished = false;
   let matchActive = false;
+  nativeUI.hideGoldroomNativeHud = part => part === 'timer' && matchActive;
   let roleGeneration = 0;
   let roleTimer: number | undefined;
   let joinTimer: number | undefined;
@@ -251,6 +279,9 @@ function start(
     if (active !== wasActive) voice.setSession(active && credentials ? () => account.openVoice(credentials.roleToken) : undefined);
     roleGeneration++;
     window.clearTimeout(roleTimer);
+    gameLabels.setActive(active);
+    hud.setActive(active);
+    if (!active && (wasActive || finished)) picker.reset();
     menu.setActive(active);
     showDesktop(!active);
     if (active) {
@@ -285,6 +316,7 @@ function start(
     menu.init();
     installKeybindings(command => engine.Cmd_ExecuteString(command));
     engine.Cmd_ExecuteString('_vgui_menus 0');
+    engine.Cmd_ExecuteString('setinfo _grhud 1');
     if (!window.matchMedia('(hover: hover)').matches) {
       engine.Cmd_ExecuteString('touch_enable 1');
     }

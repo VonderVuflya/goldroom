@@ -23,6 +23,7 @@ new Float:g_last_round_apply = -1.0;
 new g_money, g_freeze, g_gravity, g_friendly, g_password;
 new g_bot_auto, g_bot_quota, g_bot_difficulty, g_held_slots;
 new bool:g_graph_available, bool:g_bot_kick_pending[33];
+new Float:g_bomb_deadline;
 new g_winner[8], g_levels[33];
 new bool:g_infected[33], bool:g_bot[33], bool:g_zombies_active, bool:g_mode_over;
 new CsTeams:g_original_team[33];
@@ -45,6 +46,7 @@ public plugin_init() {
     register_srvcmd("cs16_bot_kick", "kick_bot");
     register_event("SendAudio", "on_ct_win", "a", "2=%!MRAD_ctwin");
     register_event("SendAudio", "on_t_win", "a", "2=%!MRAD_terwin");
+    register_logevent("on_plant", 3, "2=Planted_The_Bomb");
     register_logevent("on_round_start", 2, "1=Round_Start");
     register_logevent("on_round_end", 2, "1=Round_End");
     RegisterHam(Ham_Spawn, "player", "on_spawn", 1, true);
@@ -233,7 +235,38 @@ stock bool:access_digest(const password[], digest[], length) {
     return true;
 }
 
+// Goldroom clients opt in to a clock synchronized to this server's game time.
+stock send_bomb_clock(seconds) {
+    new value[12], enabled[3];
+    num_to_str(seconds, value, charsmax(value));
+    for (new id = 1; id <= g_slots; id++) {
+        if (!is_user_connected(id) || room_bot(id) || is_user_hltv(id)) continue;
+        get_user_info(id, "_grhud", enabled, charsmax(enabled));
+        if (!equal(enabled, "1")) continue;
+        message_begin(MSG_ONE, get_user_msgid("TextMsg"), _, id);
+        write_byte(1);
+        write_string("#Goldroom_BombClock");
+        write_string(value);
+        message_end();
+    }
+}
+
+public on_plant() {
+    g_bomb_deadline = get_gametime() + get_cvar_float("mp_c4timer");
+    send_bomb_clock(floatround(g_bomb_deadline - get_gametime(), floatround_ceil));
+}
+
+stock stop_bomb_clock() {
+    if (g_bomb_deadline > 0.0) send_bomb_clock(0);
+    g_bomb_deadline = 0.0;
+}
+
 public publish_state() {
+    if (g_bomb_deadline > 0.0) {
+        new seconds = floatround(g_bomb_deadline - get_gametime(), floatround_ceil);
+        if (seconds > 0) send_bomb_clock(seconds);
+        else stop_bomb_clock();
+    }
     // A room waiting for opponents may never end its warm-up. In particular,
     // enabling autofill must be able to supply the missing team.
     if (!has_opponents()) {
@@ -340,6 +373,7 @@ public on_ct_win() { copy(g_winner, charsmax(g_winner), "CT"); }
 public on_t_win() { copy(g_winner, charsmax(g_winner), "T"); }
 
 public on_round_start() {
+    stop_bomb_clock();
     g_winner[0] = 0;
     send_json("CS16_EVENT", new_event("round_start"));
     if (g_mode == ZOMBIE) {
@@ -350,6 +384,7 @@ public on_round_start() {
 }
 
 public on_round_end() {
+    stop_bomb_clock();
     new JSON:event = new_event("round_end");
     if (g_winner[0]) {
         json_object_set_string(event, "winner", g_winner);

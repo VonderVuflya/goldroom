@@ -1,0 +1,266 @@
+#team-picker {
+  --picker-paper: #f7f0dd;
+  --picker-muted: #c5c6c1;
+  --picker-accent: #ecc07a;
+  --picker-edge: #57574d;
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  width: min(52rem, calc(100vw - 2rem));
+  max-width: none;
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: clamp(1rem, 3vw, 1.8rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--picker-edge);
+  border-top: 3px solid var(--picker-accent);
+  border-radius: .45rem;
+  background: #191c18;
+  color: var(--picker-paper);
+  box-shadow: 0 1.5rem 5rem #070a09b5;
+  color-scheme: dark;
+  font: 500 1rem/1.35 system-ui, sans-serif;
+}
+
+#team-picker::backdrop {
+  background: #0c100ec7;
+}
+
+#team-picker[data-kind='generic'] {
+  width: min(33rem, calc(100vw - 2rem));
+}
+
+#team-picker [hidden] {
+  display: none;
+}
+
+.team-picker-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .75rem;
+  align-items: start;
+  margin-bottom: clamp(.85rem, 3vw, 1.4rem);
+}
+
+#team-picker h1 {
+  margin: 0;
+  color: var(--picker-paper);
+  font: 700 clamp(1.45rem, 4vw, 2.45rem)/1.1 system-ui, sans-serif;
+  letter-spacing: -.04em;
+  outline: none;
+}
+
+.team-picker-teams {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .9rem;
+}
+
+.team-picker-card,
+.team-picker-classes {
+  --side-color: #b7d5fc;
+  --side-edge: #475e7c;
+  --side-ink: #172534;
+  --side-banner: #223b59;
+  --side-art: var(--goldroom-portrait-ct, none);
+}
+
+#team-picker [data-side='t'] {
+  --side-color: #f5cf90;
+  --side-edge: #81643d;
+  --side-ink: #312719;
+  --side-banner: #63441d;
+  --side-art: var(--goldroom-portrait-t, none);
+}
+
+.team-picker-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--side-edge);
+  border-radius: .3rem;
+  background: var(--side-ink);
+}
+
+.team-picker-banner {
+  position: relative;
+  display: grid;
+  align-content: end;
+  isolation: isolate;
+  min-height: clamp(7rem, 20vw, 12.5rem);
+  padding: .8rem 1rem;
+  border-bottom: 1px solid var(--side-edge);
+  background-color: var(--side-banner);
+}
+
+.team-picker-banner::before,
+.team-picker-banner::after {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  content: '';
+}
+
+.team-picker-banner::before {
+  background: var(--side-art) no-repeat right top / auto 100%;
+}
+
+.team-picker-banner::after {
+  background: linear-gradient(0deg, var(--side-ink), transparent 68%);
+}
+
+.team-picker-side span {
+  display: inline-block;
+  margin-bottom: .2rem;
+  color: var(--side-color);
+  font: 750 .8rem/1.1 system-ui, sans-serif;
+  letter-spacing: .12em;
+}
+
+#team-picker .team-picker-side h2 {
+  margin: 0;
+  color: var(--picker-paper);
+  font: 750 clamp(1.15rem, 3vw, 1.8rem)/1.1 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.team-picker-score {
+  justify-self: start;
+  margin-bottom: .45rem;
+  padding: .15rem .5rem;
+  border: 1px solid var(--side-edge);
+  border-radius: .15rem;
+  background: var(--side-ink);
+  color: var(--side-color);
+  font: 750 clamp(1.1rem, 3vw, 1.65rem)/1 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.team-picker-score::before {
+  content: 'Победы ';
+  font: 600 .72rem/1 system-ui, sans-serif;
+  vertical-align: middle;
+}
+
+.team-picker-roster {
+  flex: 1;
+  min-height: 4.3rem;
+  padding: .65rem 1rem;
+  color: var(--picker-paper);
+}
+
+.team-picker-roster-label {
+  display: flex;
+  justify-content: space-between;
+  gap: .5rem;
+  margin: 0 0 .3rem;
+  color: var(--side-color);
+  font-size: .79rem;
+  font-weight: 650;
+}
+
+.team-picker-roster ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.team-picker-roster li {
+  display: flex;
+  justify-content: space-between;
+  gap: .5rem;
+  min-width: 0;
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
+
+.team-picker-roster li span,
+.team-picker-roster-empty {
+  color: var(--picker-muted);
+  font-size: .8rem;
+}
+
+.team-picker-roster-empty {
+  margin: 0;
+}
+
+#team-picker button {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  min-width: 0;
+  min-height: 2.6rem;
+  padding: .45rem .8rem;
+  border: 1px solid var(--side-edge, var(--picker-edge));
+  border-radius: .25rem;
+  background: var(--side-ink, #282c25);
+  box-shadow: none;
+  color: var(--picker-paper);
+  font: 650 .9rem/1.25 system-ui, sans-serif;
+  text-align: left;
+  text-shadow: none;
+  cursor: pointer;
+}
+
+#team-picker button:not(:disabled):hover {
+  border-color: var(--side-color, var(--picker-accent));
+  background: var(--side-banner, #33372e);
+}
+
+#team-picker button:disabled {
+  color: var(--picker-muted);
+  opacity: .7;
+  cursor: default;
+}
+
+#team-picker button:focus-visible {
+  z-index: 1;
+  outline: 2px solid var(--side-color, var(--picker-accent));
+  outline-offset: -4px;
+}
+
+#team-picker kbd {
+  min-width: 1.2rem;
+  color: var(--side-color, var(--picker-accent));
+  font: 700 .8rem/1.25 ui-monospace, monospace;
+}
+
+#team-picker .team-picker-join {
+  justify-content: space-between;
+  flex-direction: row-reverse;
+  margin: 0 .65rem .65rem;
+}
+
+.team-picker-alternatives {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .65rem;
+  margin-top: .9rem;
+}
+
+.team-picker-classes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem;
+}
+
+.team-picker-generic {
+  display: grid;
+  gap: .4rem;
+  overflow-wrap: anywhere;
+}
+
+.team-picker-generic p {
+  margin: .2rem 0;
+  color: var(--picker-muted);
+  white-space: pre-wrap;
+}
+
+@media (max-width: 32rem) {
+  .team-picker-teams,
+  .team-picker-classes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -35,6 +35,27 @@ function xashBrowserRuntime(): Plugin {
         if (!hook.test(result)) this.error('The Xash microphone integration needs updating.');
         result = result.replace(hook, replacement);
       }
+      const relocateClient = 'moduleExports = relocateExports(instance.exports, memoryBase);';
+      if (!result.includes(relocateClient)) this.error('The Xash client callback integration needs updating.');
+      result = result.replace(relocateClient, `${relocateClient}
+        if (Module["installGoldroomUserMessages"] && libName.split("/").at(-1) === "client_emscripten_wasm32.wasm") {
+          // Use the relocated table entry. The secured client API F obtains its
+          // Initialize pointer from GOT.func and bypasses a JS export wrapper.
+          const initialize = getFunctionAddress(moduleExports.Initialize);
+          const redraw = getFunctionAddress(moduleExports.HUD_Redraw);
+          if (!initialize) throw new Error("Could not find the Xash client Initialize callback.");
+          Module["installGoldroomUserMessages"]({
+            heap: () => HEAPU8,
+            tableEntry: getWasmTableEntry,
+            replaceFunction: (index, callback, signature) => {
+              setWasmTableEntry(index, convertJsFunctionToWasm(callback, signature));
+            },
+            addFunction,
+            stackSave,
+            stackRestore,
+            stackAlloc,
+          }, initialize, redraw, { memoryBase, tableBase, memorySize: metadata.memorySize, tableSize: metadata.tableSize });
+        }`);
       return { code: result, map: null };
     },
   };

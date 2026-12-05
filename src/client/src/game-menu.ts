@@ -17,6 +17,7 @@ const pageText: Record<MenuPage, [string, string]> = {
 export function installGameMenu(
   runCommand: (command: string) => void, nativeUI: GoldroomUI, voice: GameVoice | undefined, leave: () => void,
   playerName: PlayerNameSettings,
+  matchUI: { teamOpen(): boolean; chatOpen(value: boolean): void; showChat(value: boolean): void },
 ) {
   const canvas = document.querySelector<HTMLCanvasElement>('#canvas')!;
   const dialog = document.querySelector<HTMLDialogElement>('#game-menu')!;
@@ -85,11 +86,12 @@ export function installGameMenu(
   const message = chat.querySelector('input')!;
   let chatLocked = false;
   nativeUI.onGoldroomChat = () => {
-    if (!active || dialog.open || chat.open) return;
+    if (!active || dialog.open || chat.open || matchUI.teamOpen()) return;
     releaseInput();
     chatLocked = document.pointerLockElement === canvas;
     message.value = '';
     chat.showModal();
+    matchUI.chatOpen(true);
     message.focus();
     if (chatLocked) document.exitPointerLock();
   };
@@ -100,6 +102,8 @@ export function installGameMenu(
     if (command) runCommand(command);
   };
   chat.onclose = () => {
+    matchUI.chatOpen(false);
+    if (matchUI.teamOpen()) return;
     canvas.focus({ preventScroll: true });
     if (chatLocked && active) {
       try { void canvas.requestPointerLock()?.catch(() => undefined); } catch { /* Optional capture. */ }
@@ -107,7 +111,7 @@ export function installGameMenu(
     chatLocked = false;
   };
   function openMenu(relock: boolean): void {
-    if (!active || dialog.open) return;
+    if (!active || dialog.open || matchUI.teamOpen()) return;
     releaseInput();
     nativeUI.closeGoldroomConsole?.();
     consoleOpen = false;
@@ -234,7 +238,7 @@ export function installGameMenu(
     locked = document.pointerLockElement === canvas;
     if (wasLocked && !locked) voice?.release();
     trigger.hidden = !active || locked || dialog.open;
-    if (wasLocked && !locked && !chat.open && document.hasFocus() && performance.now() - consoleShortcut > 500) {
+    if (wasLocked && !locked && !matchUI.teamOpen() && !chat.open && document.hasFocus() && performance.now() - consoleShortcut > 500) {
       // A browser can consume Esc and notify us only through the lost pointer lock.
       openMenu(true);
     }
@@ -261,6 +265,7 @@ export function installGameMenu(
     });
     applyScreenSettings(settings);
     voice?.setPreferences(settings);
+    matchUI.showChat(settings.showChat);
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch { /* Settings still apply for the running game. */ }
@@ -282,12 +287,12 @@ export function installGameMenu(
     resetKeybindings();
   };
   document.getElementById('game-team')!.onclick = () => {
-    closeMenu();
+    closeMenu(false);
     runCommand('chooseteam');
   };
   adminButton.onclick = () => {
     if (!admin) return;
-    closeMenu();
+    closeMenu(false);
     runCommand('amxmodmenu');
   };
   askLeave.onclick = () => showPage('leave', stay);
@@ -326,6 +331,7 @@ export function installGameMenu(
     runCommand('bind t goldroom_chat');
     applyScreenSettings(settings);
     voice?.setPreferences(settings);
+    matchUI.showChat(settings.showChat);
     runCommand(`hud_scale_minimal_width ${HUD_MIN_WIDTH}`);
     updateHud();
     settingsCommands(settings).forEach(runCommand);
@@ -333,5 +339,12 @@ export function installGameMenu(
     new MutationObserver(updateHud).observe(canvas, { attributeFilter: ['width', 'height'] });
   }
 
-  return { init, setActive, setAdmin };
+  function suspend(): boolean {
+    const relock = restorePointer || chatLocked || document.pointerLockElement === canvas;
+    releaseInput();
+    if (dialog.open) closeMenu(false);
+    if (chat.open) { chatLocked = false; chat.close(); }
+    return relock;
+  }
+  return { init, setActive, setAdmin, suspend };
 }
