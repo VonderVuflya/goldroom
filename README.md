@@ -1,8 +1,8 @@
-# Counter-Strike 1.6 Web Server <img alt="Counter-Strike 1.6 icon" align="right" width="128" height="128" src="./src/client/public/apple-touch-icon.png" />
+# Goldroom
 
-## CS16 Control Panel
+## Browser rooms for Counter-Strike 1.6
 
-This fork adds a Russian-language control panel and isolated Xash3D game rooms to the original web client. The panel runs on Bun, React and SQLite. A supervisor starts the dedicated servers, and an AMX Mod X plugin reports player, round and match events. A private console channel handles commands. The browser does not need a server administration password to play.
+Goldroom hosts browser-playable Counter-Strike 1.6 matches in isolated Xash3D rooms. The Russian-language [control panel](panel/web/) and its [server](panel/server/) are part of this repository. The panel runs on Bun, React and SQLite. A supervisor starts the dedicated servers, and an AMX Mod X plugin reports player, round and match events. A private console channel handles commands. The browser does not need a server administration password to play.
 
 ### Run the platform locally
 
@@ -20,7 +20,7 @@ The client downloads shared resources and the current map from a content-address
 
 ## Upstream project
 
-This repository provides a **plug-and-play Docker image** for running a fully functional **Counter-Strike 1.6** client and dedicated server via the web. Powered by **Xash3D FWGS**, **WebRTC**, and modern web tooling, this setup allows for in-browser gameplay and remote multiplayer support.
+Goldroom builds on [balintsoos/cs16-web-server](https://github.com/balintsoos/cs16-web-server) by Balint Soos. Its original MIT license and copyright notice are preserved in [LICENSE](LICENSE). The upstream project provides a **plug-and-play Docker image** for running a fully functional **Counter-Strike 1.6** client and dedicated server via the web. Powered by **Xash3D FWGS**, **WebRTC**, and modern web tooling, this setup allows for in-browser gameplay and remote multiplayer support.
 
 ## 🏆 Features
 
