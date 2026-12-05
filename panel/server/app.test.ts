@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
+const panelOrigin = 'https://control.example.test';
 let proc: ReturnType<typeof Bun.spawn>,
   base: string,
   session = '',
@@ -13,7 +14,7 @@ const tmp = mkdtempSync(join(tmpdir(), 'cs16-platform-test-'));
 async function api(path: string, method = 'GET', b?: unknown, auth = session) {
   return fetch(base + path, {
     method,
-    headers: { Origin: base, Cookie: auth, 'Content-Type': 'application/json' },
+    headers: { Origin: path.startsWith('/public/game/') ? base : panelOrigin, Cookie: auth, 'Content-Type': 'application/json' },
     body: b === undefined ? undefined : JSON.stringify(b),
     redirect: 'manual',
   });
@@ -43,7 +44,7 @@ beforeAll(async () => {
       ...process.env,
       PORT: port,
       CS16_BIND: '127.0.0.1',
-      CS16_ORIGIN: base,
+      CS16_ORIGIN: panelOrigin,
       CS16_OWNER_NAME: 'vonder',
       CS16_OWNER_PASSWORD_FILE: join(tmp, 'owner'),
       CS16_PLAY_URL: base + '/game/{port}/?map={map}',
@@ -282,6 +283,7 @@ test('settings persistence, modes and invitations', async () => {
   const view = await (await api(url)).text();
   expect(view).not.toContain('test-room-only');
   const invite = (await (await api(url + '/invite', 'POST')).json()).url;
+  expect(new URL(invite).origin).toBe(base);
   const joinRoom = () => fetch(invite, { redirect: 'manual' });
   expect((await joinRoom()).headers.get('location')).not.toContain('password=');
   liveAccess('test-room-only');
@@ -369,7 +371,7 @@ test('publishes a validated map atomically and refuses an overwrite', async () =
     form.append('file', new Blob([new Uint8Array(bytes)]), name);
     return fetch(base + '/api/rooms/' + id + '/maps', {
       method: 'POST',
-      headers: { Origin: base, Cookie: session },
+      headers: { Origin: panelOrigin, Cookie: session },
       body: form,
     });
   }
@@ -450,7 +452,7 @@ test('uploaded plugins are owner-only, bounded and stored only in their room', a
     if (duplicate) form.append('file', new File([data], name));
     if (sourceUrl !== undefined) form.append('sourceUrl', sourceUrl);
     return fetch(base + path + '/upload', {
-      method: 'POST', headers: { Origin: base, Cookie: auth }, body: form,
+      method: 'POST', headers: { Origin: panelOrigin, Cookie: auth }, body: form,
     });
   }
   expect((await upload('demo.amxx', bytes, playerSession)).status).toBe(403);

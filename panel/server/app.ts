@@ -754,7 +754,7 @@ const server = Bun.serve<VoiceSocketData>({
         if (action === 'invite') {
           const t = token();
           db.query('UPDATE rooms SET invite=? WHERE id=?').run(sha(t), id);
-          return json({ url: origin + '/join/' + t });
+          return json({ url: new URL('/join/' + t, gameOrigin).href });
         }
         if (action === 'maps') return json(await uploadRoomMap(id, req), 201);
         if (action === 'mapinstall') {
