@@ -27,6 +27,29 @@
   font-size: .75rem;
 }
 
+#game-voice-status {
+  position: fixed;
+  z-index: 3;
+  top: max(1rem, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 11rem);
+  margin: 0;
+  padding: .35rem .65rem;
+  border: 1px solid #6c6d54;
+  border-radius: .35rem;
+  background: #20231cee;
+  color: #f5f3e7;
+  font: 600 .78rem/1.35 system-ui, sans-serif;
+  text-align: center;
+  pointer-events: none;
+}
+
+#game-voice-status[data-state='speaking'] {
+  border-color: #b6d48f;
+  color: #d7edb8;
+}
+
 #game-menu {
   --menu-paper: #f5f3e7;
   --menu-muted: #bbbbae;

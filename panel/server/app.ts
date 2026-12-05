@@ -39,7 +39,12 @@ import {
 } from './accounts';
 import {
   changeGameRole, clientGameAdmin, gameRoleStatus, listenForGameAuth, newConnectionTicket, roleRevisionPattern,
+  voiceIdentity, voicePermission,
 } from './game-connections';
+import {
+  closeVoiceRoom, reconcileVoiceRoom, updateRoomVoice, updateVoiceMute, voiceProtocol, voiceWebSocket,
+  type VoiceSocketData,
+} from './voice';
 
 const port = Number(process.env.PORT || 8080);
 const first = Number(process.env.CS16_FIRST_PORT || 27018);
@@ -182,7 +187,7 @@ if (ownerFile && !owner) {
 }
 if (owner && !db.query('SELECT 1 FROM rooms LIMIT 1').get())
   createRoom(owner, 'Counter-Strike 1.6', 'de_dust2', 'Classic');
-await listenForGameAuth(resolve(root, '.game-auth.sock'));
+await listenForGameAuth(resolve(root, '.game-auth.sock'), reconcileVoiceRoom);
 function send(id: string, lines: string[]) {
   let fd;
   try {
@@ -219,6 +224,7 @@ function snapshot(id: string, d: any, s = roomState(id)) {
   return {
     online,
     instanceId: typeof s.instanceId === 'string' ? s.instanceId : null,
+    voiceEnabled: d.voiceEnabled === true,
     map: s.map || d.map,
     mode: modeName(s.mode) || modeName(d.mode),
     maxPlayers: online ? s.maxPlayers || desiredMaxPlayers : desiredMaxPlayers,
@@ -407,11 +413,12 @@ function streamLog(id: string, req: Request) {
   });
 }
 const dummy = await Bun.password.hash(randomUUID());
-const server = Bun.serve({
+const server = Bun.serve<VoiceSocketData>({
   port,
   hostname: process.env.CS16_BIND || '0.0.0.0',
   maxRequestBodySize: 34 * 1024 * 1024,
   idleTimeout: 120,
+  websocket: voiceWebSocket,
   async fetch(req, server) {
     try {
       const path = new URL(req.url).pathname,
@@ -436,9 +443,9 @@ const server = Bun.serve({
         if (!room) return fail(404, 'Комната не найдена.');
         return json({ port: room.port }, 200, { 'Cache-Control': 'no-store' });
       }
-      const game = /^\/public\/game\/(\d{4,5})\/(activate|ticket|role)$/.exec(path);
+      const game = /^\/public\/game\/(\d{4,5})\/(activate|ticket|role|voice)$/.exec(path);
       if (game) {
-        if (method !== 'POST') fail(405, 'Метод недоступен.');
+        if (method !== (game[2] === 'voice' ? 'GET' : 'POST')) fail(405, 'Метод недоступен.');
         if (req.headers.get('origin') !== gameOrigin)
           fail(403, 'Недопустимый источник запроса.');
         const room = db.query<{ id: string }, [number]>('SELECT id FROM rooms WHERE port=?')
@@ -457,6 +464,21 @@ const server = Bun.serve({
               '; HttpOnly; SameSite=Strict; Max-Age=' + age +
               (gameOrigin.startsWith('https:') ? '; Secure' : ''),
           });
+        }
+        if (game[2] === 'voice') {
+          const protocols = req.headers.get('sec-websocket-protocol')?.split(',').map(p => p.trim());
+          if (protocols?.length !== 2 || protocols[0] !== voiceProtocol || !tokenPattern.test(protocols[1]))
+            return fail(401, 'Требуется токен подключения.');
+          const identity = voiceIdentity(room.id, protocols[1]);
+          if (!identity) return fail(401, 'Подключение к игре не подтверждено.');
+          const observed = roomState(room.id);
+          if (!desired(room.id)?.running || observed.online !== true || observed.instanceId !== identity.instance)
+            return fail(503, 'Игровой сервер ещё запускается.');
+          if (server.upgrade(req, {
+            headers: { 'Sec-WebSocket-Protocol': voiceProtocol },
+            data: { room: room.id, ...identity },
+          })) return;
+          return fail(400, 'Требуется подключение WebSocket.');
         }
         const state = snapshot(room.id, desired(room.id));
         if (!state.online || !state.instanceId) fail(503, 'Игровой сервер ещё запускается.');
@@ -625,6 +647,33 @@ const server = Bun.serve({
         if (!m) fail(404, 'Маршрут не найден.');
         const [, id, action] = m!;
         const r: any = db.query('SELECT * FROM rooms WHERE id=?').get(id);
+        if (action === 'voice' || action === 'voicemute') {
+          if (!r) return fail(404, 'Комната не найдена.');
+          if (r.ownerId !== user.id && !user.owner) return fail(403, 'Голосом управляет владелец комнаты.');
+          if (method !== 'PUT') return fail(405, 'Метод недоступен.');
+          const b = await body(req);
+          const d = desired(id);
+          if (action === 'voice') {
+            if (typeof b.enabled !== 'boolean') return fail(400, 'Укажи новое состояние голосового чата.');
+            saveDesired(id, { ...d, voiceEnabled: b.enabled });
+            updateRoomVoice(id, b.enabled);
+            return json({ enabled: b.enabled });
+          }
+          const { connectionId, instanceId, muted } = b;
+          if (typeof connectionId !== 'string' || !tokenPattern.test(connectionId) ||
+              typeof instanceId !== 'string' || typeof muted !== 'boolean')
+            return fail(400, 'Укажи подключение и новое состояние микрофона.');
+          const state = snapshot(id, d);
+          const permission = voicePermission(id, instanceId, connectionId);
+          if (!d.running || !state.online || state.instanceId !== instanceId || !permission ||
+              !state.players.some((player: any) => player.bot === false && player.connectionId === connectionId))
+            return fail(409, 'Подключение игрока изменилось.');
+          if (permission.muted !== muted) {
+            permission.muted = muted;
+            updateVoiceMute(id, connectionId);
+          }
+          return json({ muted });
+        }
         if (action === 'gameadmin') {
           if (!r) return fail(404, 'Комната не найдена.');
           if (r.ownerId !== user.id && !user.owner) return fail(403, 'Правами управляет владелец комнаты.');
@@ -725,6 +774,7 @@ const server = Bun.serve({
             wakeAt: randomUUID(),
             requestedAt: Date.now(),
           });
+          if (action === 'stop') closeVoiceRoom(id);
         } else if (action === 'mode') {
           const mode = modeName(b.mode);
           if (!mode) fail(400, 'Неизвестный режим.');

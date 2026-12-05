@@ -23,6 +23,13 @@ export function gameAuth(location: URL, code: string | null) {
   }
 
   return {
+    hasRoom: endpoint !== null,
+    openVoice(roleToken: string): WebSocket {
+      if (!endpoint) throw new Error('Open the game from the control panel again.');
+      const url = new URL(endpoint + 'voice', location);
+      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+      return new WebSocket(url, ['cs16-voice', roleToken]);
+    },
     async activate(): Promise<string | null> {
       if (!pending) return null;
       if (!TOKEN.test(pending)) throw new Error('Invalid game sign-in link.');

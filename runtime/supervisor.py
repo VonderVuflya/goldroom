@@ -692,6 +692,7 @@ class Room:
         config_file = self.work / "room.cfg"
         config_file.write_text("\n".join([
             'rcon_password ""', "sv_lan 0", "sv_allowupload 0", f"mp_timelimit {30 if rotation else 0}",
+            "sv_voiceenable 0",  # Browser voice uses the moderated room relay.
             "mapcyclefile cs16_mapcycle.txt", "",
         ]), encoding="ascii")
         config_file.chmod(0o644)

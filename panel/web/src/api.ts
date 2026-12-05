@@ -22,6 +22,7 @@ export type Player = {
   gameAdmin?: boolean
   roleRevision?: string
   rolePending?: boolean
+  voiceMuted?: boolean
 }
 export type MapEntry = string | { name: string; imageUrl?: string }
 export type RecordEntry = Record<string, unknown>
@@ -64,6 +65,7 @@ export type RoomView = {
 
 type SettingsState = {
   online: boolean
+  voiceEnabled: boolean
   instanceId: string | null
   map: string
   mode: string

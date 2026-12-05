@@ -1,6 +1,7 @@
 import { DEFAULT_SETTINGS, HUD_MIN_WIDTH, SETTINGS_KEY, hudVirtualWidth, readSettings, settingsCommands } from './game-settings';
 import { chatCommand } from './commands';
 import type { GoldroomUI } from './engine';
+import type { GameVoice } from './voice';
 
 type MenuPage = 'home' | 'settings' | 'leave';
 
@@ -10,7 +11,9 @@ const pageText: Record<MenuPage, [string, string]> = {
   leave: ['Покинуть матч?', 'Вы отключитесь от сервера и вернётесь на экран входа.'],
 };
 
-export function installGameMenu(runCommand: (command: string) => void, nativeUI: GoldroomUI, leave: () => void) {
+export function installGameMenu(
+  runCommand: (command: string) => void, nativeUI: GoldroomUI, voice: GameVoice | undefined, leave: () => void,
+) {
   const canvas = document.querySelector<HTMLCanvasElement>('#canvas')!;
   const dialog = document.querySelector<HTMLDialogElement>('#game-menu')!;
   const trigger = document.querySelector<HTMLButtonElement>('#game-menu-trigger')!;
@@ -42,6 +45,8 @@ export function installGameMenu(runCommand: (command: string) => void, nativeUI:
   let locked = false;
   let restorePointer = false;
   let consoleShortcut = -Infinity;
+  let consoleOpen = false;
+  let voiceKeyHandled = false;
   let lastHudWidth = 0;
 
   try {
@@ -60,6 +65,8 @@ export function installGameMenu(runCommand: (command: string) => void, nativeUI:
   }
 
   function releaseInput(): void {
+    voice?.release();
+    voiceKeyHandled = false;
     const keys = [...heldKeys.values()];
     const buttons = [...heldButtons.values()];
     heldKeys.clear();
@@ -107,6 +114,7 @@ export function installGameMenu(runCommand: (command: string) => void, nativeUI:
     if (!active || dialog.open) return;
     releaseInput();
     nativeUI.closeGoldroomConsole?.();
+    consoleOpen = false;
     restorePointer = relock;
     showPage('home', resume);
     dialog.showModal();
@@ -154,23 +162,47 @@ export function installGameMenu(runCommand: (command: string) => void, nativeUI:
       event.stopImmediatePropagation();
       if (!event.repeat) {
         if (dialog.open) back();
-        else if (nativeUI.closeGoldroomConsole?.()) consoleShortcut = performance.now();
-        else openMenu(document.pointerLockElement === canvas);
+        else if (nativeUI.closeGoldroomConsole?.()) {
+          consoleShortcut = performance.now();
+          consoleOpen = false;
+        } else openMenu(document.pointerLockElement === canvas);
       }
     } else if (blockConsoleEvent(event)) {
       if (admin && !event.repeat) {
         consoleShortcut = performance.now();
         releaseInput();
-        nativeUI.toggleGoldroomConsole?.();
+        if (nativeUI.toggleGoldroomConsole) {
+          nativeUI.toggleGoldroomConsole();
+          consoleOpen = !consoleOpen;
+        }
       }
     } else if (dialog.open) {
       // Native controls keep their default keyboard behavior. SDL must not see the keys.
       event.stopImmediatePropagation();
     } else {
+      if (event.isTrusted && !event.repeat) voice?.unlockPlayback();
+      if (voice?.enabled && !consoleOpen && event.isTrusted && event.code === 'KeyV' &&
+          (!event.repeat || voiceKeyHandled) &&
+          !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing &&
+          !(event.target instanceof Element && event.target.closest('input, textarea, select, button, [contenteditable]'))) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        voiceKeyHandled = true;
+        if (!event.repeat) voice.press();
+        return;
+      }
       if (!event.repeat && event.code) heldKeys.set(event.code, event);
     }
   }, true);
   window.addEventListener('keyup', (event) => {
+    if (event.code === 'KeyV') {
+      voice?.release();
+      if (voiceKeyHandled) {
+        voiceKeyHandled = false;
+        event.stopImmediatePropagation();
+        return;
+      }
+    }
     heldKeys.delete(event.code);
     if (chat.open) { event.stopImmediatePropagation(); return; }
     if (blockConsoleEvent(event)) return;
@@ -180,17 +212,26 @@ export function installGameMenu(runCommand: (command: string) => void, nativeUI:
   }, true);
   window.addEventListener('keypress', (event) => {
     if (chat.open) { event.stopImmediatePropagation(); return; }
+    if (voiceKeyHandled && event.code === 'KeyV') { event.stopImmediatePropagation(); return; }
     if (blockConsoleEvent(event)) return;
     if (!active || dialog.open) event.stopImmediatePropagation();
   }, true);
   window.addEventListener('mousedown', (event) => {
-    if (active && !dialog.open && event.target === canvas) heldButtons.set(event.button, event);
+    if (active && !dialog.open && event.target === canvas) {
+      if (event.isTrusted) voice?.unlockPlayback();
+      heldButtons.set(event.button, event);
+    }
   }, true);
   window.addEventListener('mouseup', (event) => heldButtons.delete(event.button), true);
   window.addEventListener('blur', releaseInput);
+  window.addEventListener('pagehide', () => voice?.release());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) voice?.release();
+  });
   document.addEventListener('pointerlockchange', () => {
     const wasLocked = locked;
     locked = document.pointerLockElement === canvas;
+    if (wasLocked && !locked) voice?.release();
     trigger.hidden = !active || locked || dialog.open;
     if (wasLocked && !locked && !chat.open && document.hasFocus() && performance.now() - consoleShortcut > 500) {
       // A browser can consume Esc and notify us only through the lost pointer lock.
@@ -281,6 +322,7 @@ export function installGameMenu(runCommand: (command: string) => void, nativeUI:
   function setAdmin(allowed: boolean): void {
     if (admin === allowed) return;
     admin = allowed;
+    if (!allowed) consoleOpen = false;
     nativeUI.setGoldroomConsoleAllowed?.(allowed);
     if (!allowed && document.activeElement === adminButton) resume.focus();
     adminButton.hidden = !allowed;

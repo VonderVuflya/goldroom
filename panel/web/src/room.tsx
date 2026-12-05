@@ -1,7 +1,7 @@
 import { watchData } from "./live-data"
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Clipboard, Link2, Map as MapIcon, Play, Puzzle, RotateCcw, Square, Upload } from "lucide-react"
-import { api, errorMessage, mapName, roomPath, type BotDifficulty, type RecordEntry, type RoomView, type Settings, type User } from "./api"
+import { api, errorMessage, mapName, roomPath, type BotDifficulty, type Player, type RecordEntry, type RoomView, type Settings, type User } from "./api"
 import { Field, Header } from "./components/layout"
 import { GameAdminBadge, GameAdminButton } from "./game-admin"
 import { RoomMapCatalog } from "./room-content"
@@ -95,11 +95,11 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
     if (!busy) return watchData<RoomView>(path, setView, setLoadError)
   }, [path, refresh, busy])
 
-  async function mutate<T>(action: string, success: string, body?: object, onSuccess?: (result: T) => void) {
+  async function mutate<T>(action: string, success: string, body?: object, onSuccess?: (result: T) => void, method = "POST") {
     setBusy(action)
     setNotice("")
     try {
-      const result = await api<T>(`${path}/${action}`, "POST", body)
+      const result = await api<T>(`${path}/${action}`, method, body)
       onSuccess?.(result)
       setNotice(success)
       setRefresh(value => value + 1)
@@ -182,6 +182,30 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
     void mutate("maps", "Карта загружена", new FormData(form), () => form.reset())
   }
 
+  function setVoiceEnabled(enabled: boolean) {
+    void mutate<{ enabled: boolean }>("voice", enabled ? "Голосовой чат включён" : "Голосовой чат выключен", { enabled }, result => {
+      setView(current => current && { ...current, state: { ...current.state, voiceEnabled: result.enabled } })
+    }, "PUT")
+  }
+
+  function togglePlayerVoice(player: Player) {
+    const { connectionId, voiceMuted } = player
+    const { instanceId } = state
+    if (!connectionId || !instanceId || voiceMuted === undefined) return
+    const muted = !voiceMuted
+    void mutate<{ muted: boolean }>("voicemute", muted ? "Микрофон игрока выключен" : "Игрок снова может говорить", {
+      connectionId, instanceId, muted,
+    }, result => {
+      setView(current => {
+        if (!current || current.state.instanceId !== instanceId) return current
+        const players = current.state.players.map(entry => entry.connectionId === connectionId
+          ? { ...entry, voiceMuted: result.muted }
+          : entry)
+        return { ...current, state: { ...current.state, players } }
+      })
+    }, "PUT")
+  }
+
   return (
     <Card>
       <Header subtitle={`Counter-Strike 1.6 · ${room.name}`}>
@@ -229,6 +253,10 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
       </section>
       <section className="section stack">
         <h2>Подключённые игроки</h2>
+        {canManageGameRoles ? <div className="toggle">
+          <Checkbox id="room-voice" checked={state.voiceEnabled} disabled={!!busy} onCheckedChange={value => setVoiceEnabled(value === true)} />
+          <label htmlFor="room-voice">Голосовой чат комнаты</label>
+        </div> : <p className="muted">Голосовой чат {state.voiceEnabled ? "включён" : "выключен"}</p>}
         <h3>Люди ({humans.length})</h3>
         {humans.length ? (
           <div className="table-scroll"><table>
@@ -240,6 +268,13 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
                 <td>{player.ping} мс</td>
                 {canManageGameRoles && <td className="row-action">
                   <GameAdminButton player={player} roomId={room.id} />{" "}
+                  {state.online && state.instanceId && player.connectionId && player.voiceMuted !== undefined && <>
+                    <Button type="button" variant="outline" size="small" disabled={!!busy}
+                      aria-label={`${player.voiceMuted ? "Разрешить говорить" : "Запретить говорить"} — ${player.name}`}
+                      onClick={() => togglePlayerVoice(player)}>
+                      {player.voiceMuted ? "Разрешить говорить" : "Запретить говорить"}
+                    </Button>{" "}
+                  </>}
                   {canManage && <Button variant="outline" size="small" disabled={!!busy} aria-label={`Исключить ${player.name}`} onClick={() => {
                     if (window.confirm(`Исключить игрока ${player.name}?`)) void mutate("kick", "Запрос на исключение игрока отправлен", { id: player.id })
                   }}>Исключить</Button>}

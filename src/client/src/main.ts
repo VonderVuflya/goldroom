@@ -9,10 +9,12 @@ import { installGameMenu } from './game-menu';
 import { getGameFiles } from './gamefiles';
 import { showDesktop, updateProgress, updateStatus } from './desktop';
 import { cachePlayerName, getPlayerName, setPlayerName } from './player';
+import { GameVoice } from './voice';
 import type { Xash3DWebRTC } from './webrtc';
 
 const playButton = document.getElementById('play-button') as HTMLButtonElement;
 const cacheWarning = document.getElementById('cache-warning')!;
+const voice = new GameVoice(document.getElementById('game-voice-status')!);
 const href = new URL(window.location.href);
 const fragment = href.hash;
 const flags = new URLSearchParams(fragment.slice(1));
@@ -69,7 +71,10 @@ async function initApp() {
     await engine.connect(room.websocket);
     updateStatus('Game loaded successfully!');
     const state = current ?? live;
-    playButton.onclick = () => void startWithAccount(engine, state, password);
+    playButton.onclick = () => {
+      if (account.hasRoom) voice.unlockPlayback();
+      void startWithAccount(engine, state, password);
+    };
     playButton.disabled = false;
     if (autoJoin) void startWithAccount(engine, state, password);
   } catch (error) {
@@ -189,7 +194,7 @@ function start(
   const playerName = sanitizePlayerName(getPlayerName());
   cachePlayerName(playerName);
   const nativeUI = engine.em!.Module as GoldroomUI;
-  const menu = installGameMenu((command) => engine.Cmd_ExecuteString(command), nativeUI, () => {
+  const menu = installGameMenu((command) => engine.Cmd_ExecuteString(command), nativeUI, credentials ? voice : undefined, () => {
     finish('Вы вышли из матча.');
     engine.Cmd_ExecuteString('disconnect');
     rejoin(mounted?.map ?? room.map, password, false);
@@ -231,6 +236,7 @@ function start(
     if (active && finished) return;
     const wasActive = matchActive;
     matchActive = active;
+    if (active !== wasActive) voice.setSession(active && credentials ? () => account.openVoice(credentials.roleToken) : undefined);
     roleGeneration++;
     window.clearTimeout(roleTimer);
     menu.setActive(active);

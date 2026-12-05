@@ -38,6 +38,16 @@ server {
         try_files /$bundle =404;
     }
 
+    location ~ "^/public/game/28[0-9]{3}/voice$" {
+        proxy_pass http://$panel_upstream;
+        proxy_set_header Host $http_host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Cookie '';
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+    }
+
     location ~ "^/game/(?<room_port>28[0-9]{3})/websocket$" {
         proxy_pass http://cs16-room-$room_port:27016/websocket;
         proxy_set_header Upgrade $http_upgrade;

@@ -489,3 +489,160 @@ test('uploaded plugins are owner-only, bounded and stored only in their room', a
   expect((await api(path, 'POST', { mod: uploaded.id, action: 'uninstall' })).status).toBe(200);
   expect(readdirSync(packages)).toEqual([]);
 });
+
+test('voice relays bounded frames only between live connections in an enabled room', async () => {
+  const instance = 'voice-instance';
+  const other = (await (await api('/api/rooms', 'POST', {
+    name: 'Voice room', mode: 'Classic', map: 'de_dust2',
+  })).json()).room.id;
+  const roomPath = '/api/rooms/' + id;
+  const statePath = join(tmp, 'rooms', id, 'state.json');
+  const previousState = readFileSync(statePath);
+  const connections = ['a'.repeat(43), 'b'.repeat(43), 'c'.repeat(43)];
+  const sockets: WebSocket[] = [];
+  const frame = Buffer.alloc(640, 42);
+  const digest = (secret: string) => createHash('sha256').update(secret).digest('hex');
+  const setup = async (room: string, ids: string[]) => {
+    writeFileSync(join(tmp, 'rooms', room, 'state.json'), JSON.stringify({
+      online: true, instanceId: instance, map: 'de_dust2',
+      players: ids.map((connectionId, index) => ({ id: index + 1, name: 'same name', bot: false, connectionId })),
+    }));
+    const port = (await (await api('/public/rooms/' + room + '/endpoint')).json()).port;
+    const path = '/public/game/' + port;
+    const tickets = await Promise.all(ids.map(async () => {
+      const response = await api(path + '/ticket', 'POST', { id: null }, '');
+      expect(response.status).toBe(200);
+      return await response.json();
+    }));
+    const reports = ids.map((id, index) => ({ id, ticketDigest: digest(tickets[index].ticket) }));
+    const sync = async (next = reports) => {
+      const response = await fetch('http://localhost/sync', {
+        unix: join(tmp, 'rooms', '.game-auth.sock'),
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ room, instance, connections: next }),
+      });
+      expect(response.status).toBe(200);
+    };
+    await sync();
+    return { path, tickets, reports, sync };
+  };
+  const open = (path: string, token: string, origin = base) => {
+    const socket = new WebSocket(base.replace('http:', 'ws:') + path + '/voice', {
+      headers: { Origin: origin },
+      protocols: ['cs16-voice', token],
+    });
+    sockets.push(socket);
+    socket.binaryType = 'arraybuffer';
+    const messages: (Record<string, unknown> | Buffer)[] = [];
+    socket.onmessage = event => {
+      messages.push(typeof event.data === 'string' ? JSON.parse(event.data) : Buffer.from(event.data));
+    };
+    const closed = new Promise<number>(resolve => socket.onclose = event => resolve(event.code));
+    return { socket, messages, closed };
+  };
+  const waitForCount = async (messages: unknown[], n: number) => {
+    for (let i = 0; i < 80 && messages.length < n; i++) await Bun.sleep(10);
+    expect(messages.length).toBe(n);
+  };
+  const state = (enabled: boolean, muted: boolean, connectionId: string) =>
+    ({ type: 'state', enabled, muted, connectionId });
+  const enable = (enabled: boolean, auth = session) => api(roomPath + '/voice', 'PUT', { enabled }, auth);
+  const mute = (muted: boolean, instanceId = instance, auth = session) => api(roomPath + '/voicemute', 'PUT', {
+    connectionId: connections[0], instanceId, muted,
+  }, auth);
+  try {
+    const room = await setup(id, connections.slice(0, 2));
+    const separateRoom = await setup(other, [connections[2]]);
+    expect((await (await api(roomPath)).json()).state.voiceEnabled).toBe(false);
+    expect((await enable(true, playerSession)).status).toBe(403);
+    expect((await mute(true, instance, playerSession)).status).toBe(403);
+    expect((await mute(true, 'restarted-instance')).status).toBe(409);
+    expect([1002, 1006]).toContain(await open(room.path, room.tickets[0].ticket).closed);
+    expect([1002, 1006]).toContain(await open(room.path, room.tickets[0].roleToken, 'https://other.invalid').closed);
+    expect([1002, 1006]).toContain(await open(separateRoom.path, room.tickets[0].roleToken).closed);
+    expect((await api('/api/rooms/' + other + '/voice', 'PUT', { enabled: true })).status).toBe(200);
+
+    const speaker = open(room.path, room.tickets[0].roleToken);
+    const listener = open(room.path, room.tickets[1].roleToken);
+    const outsider = open(separateRoom.path, separateRoom.tickets[0].roleToken);
+    await waitForCount(speaker.messages, 1);
+    await waitForCount(listener.messages, 1);
+    await waitForCount(outsider.messages, 1);
+    expect(speaker.socket.protocol).toBe('cs16-voice');
+    const speakerAlias = (speaker.messages[0] as Record<string, string>).connectionId;
+    const listenerAlias = (listener.messages[0] as Record<string, string>).connectionId;
+    expect(speakerAlias).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(connections).not.toContain(speakerAlias);
+    expect(speakerAlias).not.toBe(listenerAlias);
+    expect(speaker.messages[0]).toEqual(state(false, false, speakerAlias));
+    expect(outsider.messages[0]).toMatchObject({ type: 'state', enabled: true });
+    speaker.socket.send(frame);
+    await Bun.sleep(25);
+    expect(listener.messages.length).toBe(1);
+    expect(await (await enable(true)).json()).toEqual({ enabled: true });
+    expect(readFileSync(join(tmp, 'rooms', id, 'desired.json'), 'utf8')).toContain('"voiceEnabled":true');
+    const visible = (await (await api(roomPath)).json()).state;
+    expect(visible.voiceEnabled).toBe(true);
+    expect(visible.players[0]).toMatchObject({ connectionId: connections[0], voiceMuted: false });
+    const publicRoster = (await (await api(roomPath, 'GET', undefined, playerSession)).json()).state.players;
+    expect(publicRoster[0].connectionId).toBeUndefined();
+    expect(publicRoster[0].voiceMuted).toBeUndefined();
+    await waitForCount(speaker.messages, 2);
+    await waitForCount(listener.messages, 2);
+    expect(listener.messages[1]).toEqual(state(true, false, listenerAlias));
+    speaker.socket.send(frame.subarray(0, 639));
+    speaker.socket.send(frame);
+    speaker.socket.send('{"type":"stop"}');
+    await waitForCount(listener.messages, 4);
+    expect(listener.messages[2]).toEqual(Buffer.concat([Buffer.from(speakerAlias), frame]));
+    expect(listener.messages[3]).toEqual({ type: 'silence', connectionId: speakerAlias });
+    expect(speaker.messages.length).toBe(2);
+    expect(outsider.messages.length).toBe(1);
+
+    expect(await (await mute(true)).json()).toEqual({ muted: true });
+    await waitForCount(speaker.messages, 3);
+    await waitForCount(listener.messages, 5);
+    expect(speaker.messages[2]).toEqual(state(true, true, speakerAlias));
+    expect(listener.messages[4]).toEqual({ type: 'silence', connectionId: speakerAlias });
+    await room.sync();
+    speaker.socket.send(frame);
+    listener.socket.send(frame);
+    await waitForCount(speaker.messages, 4);
+    expect(speaker.messages[3]).toEqual(Buffer.concat([Buffer.from(listenerAlias), frame]));
+    expect(await (await enable(false)).json()).toEqual({ enabled: false });
+    await waitForCount(listener.messages, 6);
+    expect(listener.messages[5]).toEqual(state(false, false, listenerAlias));
+    expect(await (await mute(false)).json()).toEqual({ muted: false });
+    await waitForCount(speaker.messages, 6);
+    expect(speaker.messages[5]).toEqual(state(false, false, speakerAlias));
+
+    const renewed = open(room.path, room.tickets[0].roleToken);
+    await waitForCount(renewed.messages, 1);
+    expect(renewed.messages[0]).toEqual(state(false, false, speakerAlias));
+    expect(await speaker.closed).toBe(1008);
+    expect(await (await enable(true)).json()).toEqual({ enabled: true });
+    await waitForCount(renewed.messages, 2);
+    await waitForCount(listener.messages, 7);
+    for (let i = 0; i < 30; i++) renewed.socket.send(frame);
+    await Bun.sleep(50);
+    const burst = listener.messages.slice(7).filter(Buffer.isBuffer);
+    expect(burst.length).toBeGreaterThanOrEqual(4);
+    expect(burst.length).toBeLessThan(12);
+    renewed.socket.send(Buffer.alloc(641));
+    expect([1006, 1009]).toContain(await renewed.closed);
+
+    const oversizedReplacement = open(room.path, room.tickets[0].roleToken);
+    await waitForCount(oversizedReplacement.messages, 1);
+    expect(oversizedReplacement.messages[0]).toEqual(state(true, false, speakerAlias));
+    await room.sync(room.reports.slice(1));
+    expect(await oversizedReplacement.closed).toBe(1008);
+    expect((await mute(true)).status).toBe(409);
+    expect([1002, 1006]).toContain(await open(room.path, room.tickets[0].roleToken).closed);
+    expect((await api(roomPath + '/stop', 'POST', {})).status).toBe(200);
+    expect(await listener.closed).toBe(1008);
+  } finally {
+    for (const socket of sockets) socket.close();
+    writeFileSync(statePath, previousState);
+  }
+});

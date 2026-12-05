@@ -10,7 +10,14 @@ const liveFor = 2_000; // Shorter than the in-engine lease.
 
 type Permission = { revision: string; gameAdmin: boolean };
 type Report = { id: string; ticketDigest?: string; roleDigest?: string; applied?: Permission };
-type Connection = { id: string; roleDigest: string | null; wanted: Permission; applied?: Permission };
+export type VoicePermission = { alias: string; muted: boolean };
+type Connection = {
+  id: string;
+  roleDigest: string | null;
+  wanted: Permission;
+  applied?: Permission;
+  voice: VoicePermission;
+};
 type Room = { instance: string; seenAt: number; connections: Map<string, Connection> };
 type Ticket = { instance: string; expires: number; roleDigest: string };
 const live = new Map<string, Room>();
@@ -58,6 +65,7 @@ function sync(room: string, instance: string, reports: Report[]) {
       roleDigest: existing?.roleDigest ?? roleDigest ?? (ticketDigest ? claim(room, instance, ticketDigest) : null),
       wanted: existing?.wanted ?? { revision: newRevision(), gameAdmin: false },
       applied,
+      voice: existing?.voice ?? { alias: token(), muted: false },
     });
   }
   live.set(room, { instance, seenAt: Date.now(), connections });
@@ -87,7 +95,24 @@ export function gameRoleStatus(room: string, instance: string, id: string) {
     gameAdmin: ready && connection.wanted.gameAdmin,
     roleRevision: connection.wanted.revision,
     rolePending: !ready,
+    voiceMuted: connection.roleDigest ? connection.voice.muted : undefined,
   };
+}
+
+export function voiceIdentity(room: string, secret: string) {
+  const instance = live.get(room)?.instance;
+  if (!instance) return null;
+  const digest = sha(secret);
+  for (const connection of current(room, instance)?.values() ?? []) {
+    if (connection.roleDigest === digest)
+      return { id: connection.id, instance, permission: connection.voice };
+  }
+  return null;
+}
+
+export function voicePermission(room: string, instance: string, id: string) {
+  const connection = current(room, instance)?.get(id);
+  return connection?.roleDigest ? connection.voice : null;
 }
 
 export function changeGameRole(room: string, instance: string, id: string, roleRevision: string, gameAdmin: boolean) {
@@ -108,7 +133,7 @@ function validReport(value: unknown): value is Report {
 }
 
 // Only the room supervisor can reach this socket in the shared private directory.
-export async function listenForGameAuth(unix: string) {
+export async function listenForGameAuth(unix: string, onSync: (room: string) => void) {
   const stale = lstatSync(unix, { throwIfNoEntry: false });
   if (stale) {
     if (!stale.isSocket()) throw Error('Game authorization endpoint is not a Unix socket');
@@ -139,7 +164,9 @@ export async function listenForGameAuth(unix: string) {
             !Array.isArray(connections) || connections.length > 32 || !connections.every(validReport) ||
             new Set(connections.map(connection => connection.id)).size !== connections.length)
           return new Response(null, { status: 400 });
-        return Response.json({ connections: sync(room, instance, connections) });
+        const next = sync(room, instance, connections);
+        onSync(room);
+        return Response.json({ connections: next });
       },
     });
   } finally {
