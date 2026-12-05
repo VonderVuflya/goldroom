@@ -19,6 +19,7 @@ const RESPAWN_TASK = 100;
 const ZOMBIE_TASK = 201;
 
 new g_mode, g_slots, g_limit, g_limit_cvar;
+new Float:g_last_round_apply = -1.0;
 new g_money, g_freeze, g_gravity, g_friendly, g_password;
 new g_bot_auto, g_bot_quota, g_bot_difficulty, g_held_slots;
 new bool:g_graph_available, bool:g_bot_kick_pending[33];
@@ -86,11 +87,15 @@ public plugin_cfg() {
 }
 
 public on_round_cvar(const name[]) {
-    // The pinned CS game DLL reads mp_roundtime first in ReadMultiplayCvars,
-    // before RestartRound reads freeze time and respawns players. Round_Start
-    // is logged after the freeze period, too late to change these rules.
-    if (equal(name, "mp_roundtime")) {
-        apply_round_settings();
+    // The pinned CS game DLL queries this only inside RestartRound, before a
+    // complete reset assigns start money or the next freeze period is read.
+    // It may query twice in the same frame while balancing teams.
+    if (equal(name, "mp_autoteambalance")) {
+        new Float:now = get_gametime();
+        if (now != g_last_round_apply) {
+            g_last_round_apply = now;
+            apply_round_settings();
+        }
     }
     return FMRES_IGNORED;
 }
@@ -133,6 +138,21 @@ stock apply_round_settings() {
 
 stock bool:room_bot(id) {
     return g_bot[id] || bool:is_user_bot(id);
+}
+
+stock bool:has_opponents() {
+    new bool:t, bool:ct;
+    for (new id = 1; id <= g_slots; id++) {
+        if (is_user_connected(id)) {
+            new CsTeams:team = cs_get_user_team(id);
+            t = t || team == CS_TEAM_T;
+            ct = ct || team == CS_TEAM_CT;
+            if (t && ct) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 stock update_quota() {
@@ -214,6 +234,11 @@ stock bool:access_digest(const password[], digest[], length) {
 }
 
 public publish_state() {
+    // A room waiting for opponents may never end its warm-up. In particular,
+    // enabling autofill must be able to supply the missing team.
+    if (!has_opponents()) {
+        apply_round_settings();
+    }
     new map[48], password[65], digest[65];
     get_mapname(map, charsmax(map));
     get_pcvar_string(g_password, password, charsmax(password));

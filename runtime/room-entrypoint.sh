@@ -28,7 +28,7 @@ if [ -f /run/cs16-room/.auth-key ]; then
 fi
 cp /run/cs16-room/room.cfg cstrike/cs16_room.cfg
 cp /run/cs16-room/mapcycle.txt cstrike/cs16_mapcycle.txt
-ln -s /run/cs16-room/round.json cstrike/cs16_round.json
+ln -sf /run/cs16-room/round.json cstrike/cs16_round.json
 printf '%s\n' "$3" > cstrike/cs16_room.mode
 amxx=cstrike/addons/amxmodx
 config=$amxx/configs/plugins.ini

@@ -223,7 +223,7 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
             <div className="toggle"><Checkbox id="private-room" disabled={!canManage || !!busy} checked={settings.private} onCheckedChange={value => update("private", value === true)} /><label htmlFor="private-room">Приватный сервер</label></div>
             {canManage && settings.private && <Field label="Пароль сервера"><Input type="password" autoComplete="new-password" minLength={6} maxLength={64} pattern="[A-Za-z0-9_\-]{6,64}" title="6–64 латинских буквы, цифры, дефисы или подчёркивания" value={password} required={!state.desiredSettings.private} onChange={event => setPassword(event.target.value)} /></Field>}
           </fieldset>
-          {state.matchSettingsPending && <p className="muted" role="status">Сохранённые настройки вступят в силу в следующем раунде. До этого приглашения используют текущие настройки доступа.</p>}
+          {state.matchSettingsPending && <p className="muted" role="status">В матче настройки вступят в силу в следующем раунде. Если комната ждёт соперников, они применятся сразу. До применения приглашения используют текущие настройки доступа.</p>}
           {canManage && <div className="actions"><Button disabled={!dirty || !!busy}>Сохранить настройки</Button></div>}
         </form>
       </section>
@@ -281,7 +281,7 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
             </fieldset>
             <div className="actions"><Button disabled={!slotsChanged || !!busy}>Сохранить настройки мест и ботов</Button></div>
           </form>
-          {(slotsPending || autoPending || difficultyPending) && <p className="muted" role="status">Сохранённые настройки мест и ботов вступят в силу в следующем раунде.</p>}
+          {(slotsPending || autoPending || difficultyPending) && <p className="muted" role="status">Настройки мест и ботов вступят в силу в следующем раунде или сразу, если комната ждёт соперников.</p>}
           {humans.length > state.maxPlayers && <p className="muted">Подключённые игроки остаются в матче. Новые смогут войти, когда освободится место.</p>}
           {state.bots.auto && state.bots.heldSlots > 0 && <p className="muted">Оставлено мест без ботов: {state.bots.heldSlots}. Автозаполнение этих мест вернётся при смене карты, перезапуске комнаты или повторном включении автозаполнения.</p>}
           {!state.bots.desiredAuto && <div className="actions">
