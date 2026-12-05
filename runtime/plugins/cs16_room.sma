@@ -174,14 +174,19 @@ stock update_quota() {
         return 0;
     }
     new humans;
+    new bool:has_player;
     for (new id = 1; id <= g_slots; id++) {
         if ((is_user_connected(id) || is_user_connecting(id)) && !room_bot(id)) {
             humans++;
+            if (is_user_connected(id) && !is_user_hltv(id)) has_player = true;
         }
     }
     new available = max(0, g_limit - humans);
     new current = get_pcvar_num(g_bot_quota);
-    new quota = get_pcvar_num(g_bot_auto) ? max(0, available - g_held_slots) : min(available, current);
+    new quota = min(available, current);
+    if (get_pcvar_num(g_bot_auto)) {
+        quota = has_player ? max(0, available - g_held_slots) : 0;
+    }
     if (current != quota) {
         set_pcvar_num(g_bot_quota, quota);
     }
@@ -311,7 +316,8 @@ public publish_state() {
     json_object_set_bool(snapshot, "waitingForOpponents", waiting);
     json_object_set_bool(snapshot, "voiceEnabled", g_voice_enabled);
     json_object_set_number(snapshot, "maxPlayers", g_limit);
-    update_quota();
+    new quota = update_quota();
+    if (get_pcvar_num(g_bot_auto) && quota == 0) trim_bots(0);
     new JSON:bots = json_init_object();
     json_object_set_bool(bots, "auto", get_pcvar_num(g_bot_auto) != 0);
     if (g_bot_difficulty) {
