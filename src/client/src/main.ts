@@ -2,25 +2,31 @@ import font0 from './client-libs/font0_cp1251.fnt?url';
 import font1 from './client-libs/font1_cp1251.fnt?url';
 import font2 from './client-libs/font2_cp1251.fnt?url';
 import { getRoomUrls, readLiveRoom, roomChanged, type LiveRoom } from './assets';
-import { readRoomPassword, sanitizePlayerName } from './commands';
+import { readRoomPassword } from './commands';
 import { createEngine, type GoldroomUI } from './engine';
 import { gameAuth } from './game-auth';
 import { installGameMenu } from './game-menu';
+import { readSettings, SETTINGS_KEY } from './game-settings';
+import { installKeybindings } from './keybindings';
 import { getGameFiles } from './gamefiles';
 import { showDesktop, updateProgress, updateStatus } from './desktop';
-import { cachePlayerName, getPlayerName, setPlayerName } from './player';
+import { createPlayerName } from './player';
 import { GameVoice } from './voice';
 import type { Xash3DWebRTC } from './webrtc';
 
 const playButton = document.getElementById('play-button') as HTMLButtonElement;
 const cacheWarning = document.getElementById('cache-warning')!;
+const playerName = createPlayerName(document.getElementById('player-name-input') as HTMLInputElement);
 const voice = new GameVoice(document.getElementById('game-voice-status')!);
+try { voice.setPreferences(readSettings(localStorage.getItem(SETTINGS_KEY))); }
+catch { /* The game can run with storage disabled. */ }
 const href = new URL(window.location.href);
 const fragment = href.hash;
 const flags = new URLSearchParams(fragment.slice(1));
 const autoJoin = flags.get('rejoin') === '1';
 const managedId = /^\/game\/([a-f0-9-]{36})\/$/.exec(href.pathname)?.[1];
 let account: ReturnType<typeof gameAuth>;
+let loadedPlayerProfile = false;
 if (flags.has('password') || flags.has('auth') || autoJoin) {
   href.hash = '';
   window.history.replaceState(window.history.state, '', href);
@@ -43,8 +49,11 @@ async function initApp() {
     }
     account ??= gameAuth(new URL('./', room.state), flags.get('auth'));
     const password = readRoomPassword(fragment);
-    const nickname = await account.activate();
-    if (nickname) setPlayerName(nickname);
+    if (!loadedPlayerProfile) {
+      const profile = await account.activate();
+      if (profile) playerName.load(profile);
+      loadedPlayerProfile = true;
+    }
     const loadingStatus = () => getLiveRoom({ password });
     loadingHeartbeat = window.setInterval(() => void loadingStatus(), 25_000);
     let live = await loadingStatus();
@@ -191,13 +200,16 @@ function start(
   engine: Xash3DWebRTC, state: LiveRoom | null, password: string | null,
   credentials: Awaited<ReturnType<typeof account.ticket>>,
 ): void {
-  const playerName = sanitizePlayerName(getPlayerName());
-  cachePlayerName(playerName);
+  const initialName = playerName.save();
   const nativeUI = engine.em!.Module as GoldroomUI;
-  const menu = installGameMenu((command) => engine.Cmd_ExecuteString(command), nativeUI, credentials ? voice : undefined, () => {
+  const runCommand = (command: string) => engine.Cmd_ExecuteString(command);
+  const menu = installGameMenu(runCommand, nativeUI, credentials ? voice : undefined, () => {
     finish('Вы вышли из матча.');
     engine.Cmd_ExecuteString('disconnect');
     rejoin(mounted?.map ?? room.map, password, false);
+  }, {
+    get: playerName.get,
+    set: (value) => playerName.rename(value, runCommand),
   });
   let finished = false;
   let matchActive = false;
@@ -209,7 +221,7 @@ function start(
     updateStatus(message);
     playButton.textContent = 'Retry';
     playButton.onclick = () => {
-      cachePlayerName(sanitizePlayerName(getPlayerName()));
+      playerName.save();
       rejoin(mounted?.map ?? room.map, password, false);
     };
     playButton.disabled = false;
@@ -271,11 +283,12 @@ function start(
   Object.assign(nativeUI, { onAbort: () => finish('Игровой движок остановился.'), postRun: [() => {
     if (finished) return;
     menu.init();
+    installKeybindings(command => engine.Cmd_ExecuteString(command));
     engine.Cmd_ExecuteString('_vgui_menus 0');
     if (!window.matchMedia('(hover: hover)').matches) {
       engine.Cmd_ExecuteString('touch_enable 1');
     }
-    engine.Cmd_ExecuteString(`name "${playerName}"`);
+    engine.Cmd_ExecuteString(`name "${initialName}"`);
     if (password) engine.Cmd_ExecuteString(`password "${password}"`);
     if (credentials) {
       engine.Cmd_ExecuteString(`setinfo _cs16 "${credentials.ticket}"`);

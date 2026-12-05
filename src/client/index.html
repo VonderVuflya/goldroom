@@ -96,9 +96,141 @@
         </footer>
       </div>
       <div id="game-menu-settings" hidden>
+        <div class="game-settings-tabs" role="tablist" aria-label="Разделы настроек">
+          <button type="button" role="tab" id="settings-tab-profile" aria-controls="settings-profile" aria-selected="true">Профиль</button>
+          <button type="button" role="tab" id="settings-tab-controls" aria-controls="settings-controls" aria-selected="false" tabindex="-1">Управление</button>
+          <button type="button" role="tab" id="settings-tab-crosshair" aria-controls="settings-crosshair" aria-selected="false" tabindex="-1">Прицел</button>
+          <button type="button" role="tab" id="settings-tab-graphics" aria-controls="settings-graphics" aria-selected="false" tabindex="-1">Графика</button>
+          <button type="button" role="tab" id="settings-tab-sound" aria-controls="settings-sound" aria-selected="false" tabindex="-1">Звуки</button>
+          <button type="button" role="tab" id="settings-tab-interface" aria-controls="settings-interface" aria-selected="false" tabindex="-1">Интерфейс</button>
+        </div>
+        <div id="settings-profile" role="tabpanel" aria-labelledby="settings-tab-profile">
+          <form id="game-profile-form">
+            <label for="game-profile-name">Имя в игре</label>
+            <div class="game-profile-row">
+              <input id="game-profile-name" type="text" maxlength="31" aria-describedby="game-profile-note" autocomplete="off" spellcheck="false" />
+              <button type="submit">Сохранить имя</button>
+            </div>
+            <p id="game-profile-note" class="game-setting-help">Это имя видно другим игрокам.</p>
+            <p id="game-profile-status" class="game-setting-status" role="status"></p>
+          </form>
+        </div>
         <form id="game-settings-form" class="game-settings-form">
-          <fieldset>
-            <legend>Интерфейс и прицел</legend>
+          <div class="game-settings-panel" id="settings-controls" role="tabpanel" aria-labelledby="settings-tab-controls" hidden>
+            <fieldset>
+              <legend>Мышь</legend>
+              <label class="game-setting game-setting-range">Чувствительность <span data-value-for="sensitivity" aria-hidden="true"></span>
+                <input type="range" name="sensitivity" min="0.5" max="15" step="0.1" />
+              </label>
+              <label class="game-setting game-setting-range">Чувствительность при зуме <span data-value-for="zoomSensitivity" aria-hidden="true"></span>
+                <input type="range" name="zoomSensitivity" min="0.1" max="3" step="0.1" />
+              </label>
+              <label class="game-setting">Инвертировать движение по вертикали <input type="checkbox" name="invertMouse" /></label>
+              <label class="game-setting">Колесо вверх
+                <select name="wheelUp">
+                  <option value="previousWeapon">Предыдущее оружие</option>
+                  <option value="nextWeapon">Следующее оружие</option>
+                  <option value="jump">Прыжок</option>
+                  <option value="duck">Приседание</option>
+                  <option value="none">Без действия</option>
+                </select>
+              </label>
+              <label class="game-setting">Колесо вниз
+                <select name="wheelDown">
+                  <option value="previousWeapon">Предыдущее оружие</option>
+                  <option value="nextWeapon">Следующее оружие</option>
+                  <option value="jump">Прыжок</option>
+                  <option value="duck">Приседание</option>
+                  <option value="none">Без действия</option>
+                </select>
+              </label>
+            </fieldset>
+            <fieldset>
+              <legend>Выбор оружия</legend>
+              <label class="game-setting">Сразу брать подобранное оружие <input type="checkbox" name="autoSwitch" /></label>
+              <label class="game-setting">Переключать без подтверждения <input type="checkbox" name="fastSwitch" /></label>
+            </fieldset>
+            <div id="game-keybindings"></div>
+          </div>
+          <div class="game-settings-panel" id="settings-crosshair" role="tabpanel" aria-labelledby="settings-tab-crosshair" hidden>
+            <fieldset>
+              <legend>Готовые варианты</legend>
+              <div id="game-crosshair-presets" class="game-crosshair-presets"></div>
+            </fieldset>
+            <div class="game-crosshair-controls">
+              <div class="game-crosshair-current">
+                <div id="game-crosshair-preview" class="game-crosshair-preview" aria-hidden="true"></div>
+                <p id="game-crosshair-caption">Текущий прицел</p>
+              </div>
+              <fieldset>
+                <legend>Настроить прицел</legend>
+                <label class="game-setting">Форма
+                  <select name="crosshairShape">
+                    <option value="cross">Крест</option>
+                    <option value="t">Т-образный</option>
+                    <option value="dot">Точка</option>
+                  </select>
+                </label>
+                <label class="game-setting">Размер
+                  <select name="crosshairSize">
+                    <option value="auto">Авто</option>
+                    <option value="small">Малый</option>
+                    <option value="medium">Средний</option>
+                    <option value="large">Крупный</option>
+                  </select>
+                </label>
+                <label class="game-setting">Цвет
+                  <select name="crosshairColor">
+                    <option value="green">Зелёный</option>
+                    <option value="cyan">Голубой</option>
+                    <option value="yellow">Жёлтый</option>
+                    <option value="white">Белый</option>
+                  </select>
+                </label>
+                <label class="game-setting">Динамический <input type="checkbox" name="crosshairDynamic" aria-describedby="game-crosshair-dynamic-note" /></label>
+                <p id="game-crosshair-dynamic-note" class="game-setting-help" hidden>Динамика доступна для креста и Т-образного прицела.</p>
+                <label class="game-setting">Полупрозрачный <input type="checkbox" name="crosshairTranslucent" /></label>
+              </fieldset>
+            </div>
+          </div>
+          <div class="game-settings-panel" id="settings-graphics" role="tabpanel" aria-labelledby="settings-tab-graphics" hidden>
+            <fieldset>
+              <legend>Экран</legend>
+              <label class="game-setting game-setting-range">Яркость <span data-value-for="brightness" aria-hidden="true"></span>
+                <input type="range" name="brightness" min="0" max="2" step="0.1" />
+              </label>
+              <label class="game-setting game-setting-range">Размер изображения <span data-value-for="screenWidth" aria-hidden="true"></span>
+                <input type="range" name="screenWidth" min="60" max="100" step="1" />
+              </label>
+              <label class="game-setting">Широкий экран <input type="checkbox" name="widescreen" aria-describedby="game-widescreen-note" /></label>
+              <p id="game-widescreen-note" class="game-setting-help">На широком экране отключение скрывает края изображения до формата 4:3.</p>
+              <label class="game-setting">Насыщенные цвета <input type="checkbox" name="richColors" /></label>
+            </fieldset>
+            <fieldset>
+              <legend>Вид в игре</legend>
+              <label class="game-setting">Новые следы попаданий <input type="checkbox" name="decals" /></label>
+              <label class="game-setting">Видимое оружие <input type="checkbox" name="showViewModel" /></label>
+              <label class="game-setting">Оружие справа <input type="checkbox" name="rightHand" /></label>
+            </fieldset>
+          </div>
+          <div class="game-settings-panel" id="settings-sound" role="tabpanel" aria-labelledby="settings-tab-sound" hidden>
+            <label class="game-setting game-setting-range">Громкость игры <span data-value-for="volume" aria-hidden="true"></span>
+              <input type="range" name="volume" min="0" max="1" step="0.05" />
+            </label>
+            <fieldset id="game-voice-settings">
+              <legend>Голосовая связь</legend>
+              <label class="game-setting">Включить голосовой чат <input type="checkbox" name="voiceEnabled" /></label>
+              <label class="game-setting game-setting-range">Громкость игроков <span data-value-for="voiceVolume" aria-hidden="true"></span>
+                <input type="range" name="voiceVolume" min="0" max="1" step="0.05" />
+              </label>
+              <label class="game-setting game-setting-range">Усиление микрофона <span data-value-for="microphoneGain" aria-hidden="true"></span>
+                <input type="range" name="microphoneGain" min="0" max="2" step="0.05" />
+              </label>
+              <p class="game-setting-help">Удерживайте V, чтобы говорить.</p>
+            </fieldset>
+            <p id="game-voice-unavailable" class="game-setting-help" hidden>Голосовой чат в этом матче недоступен.</p>
+          </div>
+          <div class="game-settings-panel" id="settings-interface" role="tabpanel" aria-labelledby="settings-tab-interface" hidden>
             <label class="game-setting">Размер HUD и игровых меню
               <select name="hud" aria-describedby="game-hud-note">
                 <option value="100">100%</option>
@@ -108,37 +240,14 @@
               </select>
             </label>
             <p id="game-hud-note" class="game-setting-help">Размер HUD обновится при следующем входе в матч.</p>
-            <label class="game-setting">Размер прицела
-              <select name="crosshairSize">
-                <option value="auto">Авто</option>
-                <option value="small">Малый</option>
-                <option value="medium">Средний</option>
-                <option value="large">Крупный</option>
-              </select>
-            </label>
-            <label class="game-setting">Цвет прицела
-              <select name="crosshairColor">
-                <option value="green">Зелёный</option>
-                <option value="cyan">Голубой</option>
-                <option value="yellow">Жёлтый</option>
-                <option value="white">Белый</option>
-              </select>
-            </label>
-            <label class="game-setting">Динамический прицел <input type="checkbox" name="crosshairDynamic" /></label>
-          </fieldset>
-          <fieldset>
-            <legend>Звук и управление</legend>
-            <label class="game-setting game-setting-range">Громкость игры <span data-value-for="volume"></span>
-              <input type="range" name="volume" min="0" max="1" step="0.05" />
-            </label>
-            <label class="game-setting game-setting-range">Чувствительность мыши <span data-value-for="sensitivity"></span>
-              <input type="range" name="sensitivity" min="0.5" max="15" step="0.1" />
-            </label>
-          </fieldset>
+            <label class="game-setting">Показывать сообщения чата <input type="checkbox" name="showChat" /></label>
+            <label class="game-setting">Имена игроков по центру <input type="checkbox" name="centerNames" /></label>
+            <label class="game-setting">Показывать FPS <input type="checkbox" name="showFps" /></label>
+          </div>
         </form>
         <footer class="game-menu-footer game-settings-footer">
           <button id="game-settings-back" type="button">Назад</button>
-          <button id="game-reset-settings" type="button">Сбросить</button>
+          <button id="game-reset-settings" type="button">Сбросить настройки</button>
         </footer>
       </div>
       <div id="game-menu-leave" hidden>

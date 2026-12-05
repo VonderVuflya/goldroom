@@ -77,6 +77,10 @@
   background: linear-gradient(90deg, #12160ee8, #12160e78 55%, #12160e35);
 }
 
+#game-menu[data-page='settings'] {
+  width: min(51rem, calc(100vw - clamp(1rem, 8vw, 8rem) - 1rem));
+}
+
 #game-menu [hidden],
 #game-menu-trigger[hidden] {
   display: none;
@@ -109,7 +113,8 @@
 }
 
 #game-menu button,
-#game-menu select {
+#game-menu select,
+#game-menu input[type='text'] {
   box-sizing: border-box;
   min-width: 0;
   min-height: 2.6rem;
@@ -193,8 +198,67 @@
 }
 
 .game-settings-form {
+  display: contents;
+}
+
+.game-settings-panel {
   display: grid;
-  gap: .9rem;
+  gap: .75rem;
+  align-content: start;
+}
+
+.game-settings-tabs {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: .35rem;
+  margin-bottom: 1.1rem;
+}
+
+#game-menu .game-settings-tabs button {
+  min-height: 2.75rem;
+  padding: .45rem .25rem;
+  font-size: .82rem;
+  font-weight: 650;
+  text-align: center;
+}
+
+#game-menu .game-settings-tabs [aria-selected='true'] {
+  border-color: var(--menu-accent);
+  background: #373121;
+  color: var(--menu-accent);
+}
+
+#game-profile-form {
+  display: grid;
+  gap: .5rem;
+}
+
+.game-profile-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+#game-menu #game-profile-name {
+  flex: 1 1 13rem;
+  min-height: 2.75rem;
+  background: #171a14;
+  cursor: text;
+}
+
+#game-menu .game-profile-row button {
+  border-color: var(--menu-accent);
+  color: var(--menu-accent);
+}
+
+.game-setting-status {
+  margin: 0;
+  color: #d7edb8;
+  font-size: .85rem;
+}
+
+.game-setting-status:empty {
+  margin-top: -.5rem;
 }
 
 #game-menu fieldset {
@@ -218,6 +282,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
+  min-height: 2.25rem;
   gap: .25rem .75rem;
   color: var(--menu-paper);
   font-size: .88rem;
@@ -229,10 +294,18 @@
   font-size: .78rem;
 }
 
+.game-setting:has(input:disabled) {
+  color: var(--menu-muted);
+}
+
 #game-menu select {
   min-height: 2.25rem;
   padding: .2rem .4rem;
   font-size: .85rem;
+}
+
+#game-menu .game-setting select {
+  max-width: min(48vw, 14rem);
 }
 
 #game-menu input[type='range'],
@@ -274,15 +347,181 @@
   font-variant-numeric: tabular-nums;
 }
 
+.game-crosshair-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .5rem;
+}
+
+.game-crosshair-option {
+  position: relative;
+  display: grid;
+  gap: .3rem;
+  padding: .3rem;
+  border: 1px solid var(--menu-edge);
+  border-radius: .3rem;
+  background: #24281f;
+  color: var(--menu-paper);
+  font-size: .78rem;
+  font-weight: 650;
+  text-align: center;
+  cursor: pointer;
+}
+
+.game-crosshair-option:hover,
+.game-crosshair-option:has(input:checked) {
+  border-color: var(--menu-accent);
+}
+
+.game-crosshair-option:has(input:checked) {
+  background: #373121;
+  color: var(--menu-accent);
+}
+
+.game-crosshair-option:has(input:focus-visible) {
+  outline: 2px solid var(--menu-accent);
+  outline-offset: 3px;
+}
+
+.game-crosshair-option input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+}
+
+.game-crosshair-sample,
+.game-crosshair-preview {
+  position: relative;
+  min-height: 3.5rem;
+  border: 1px solid #494a3b;
+  border-radius: .18rem;
+  background:
+    linear-gradient(0deg, #1619119c, transparent 37%),
+    linear-gradient(120deg, #444a3a, #646252 50%, #30372b 50%);
+}
+
+.game-crosshair-controls {
+  display: grid;
+  grid-template-columns: minmax(9rem, .8fr) minmax(0, 1.2fr);
+  gap: .75rem;
+}
+
+.game-crosshair-current {
+  display: grid;
+  grid-template-rows: minmax(6rem, 1fr) auto;
+  gap: .35rem;
+  min-width: 0;
+  padding-top: .6rem;
+}
+
+.game-crosshair-current p {
+  margin: 0;
+  color: var(--menu-muted);
+  font-size: .8rem;
+  text-align: center;
+}
+
+.game-crosshair-reticle {
+  position: absolute;
+  inset: 0;
+  --reticle-distance: var(--reticle-gap);
+  color: var(--reticle-color);
+  opacity: var(--reticle-opacity);
+}
+
+.game-crosshair-reticle [data-arm],
+.game-crosshair-reticle[data-shape='dot']::after {
+  position: absolute;
+  background: currentColor;
+}
+
+.game-crosshair-reticle :is([data-arm='top'], [data-arm='bottom']) {
+  left: 50%;
+  width: var(--reticle-thickness);
+  height: var(--reticle-length);
+  translate: -50% 0;
+}
+
+.game-crosshair-reticle :is([data-arm='left'], [data-arm='right']) {
+  top: 50%;
+  width: var(--reticle-length);
+  height: var(--reticle-thickness);
+  translate: 0 -50%;
+}
+
+.game-crosshair-reticle [data-arm='top'] {
+  bottom: calc(50% + var(--reticle-distance));
+}
+
+.game-crosshair-reticle [data-arm='right'] {
+  left: calc(50% + var(--reticle-distance));
+}
+
+.game-crosshair-reticle [data-arm='bottom'] {
+  top: calc(50% + var(--reticle-distance));
+}
+
+.game-crosshair-reticle [data-arm='left'] {
+  right: calc(50% + var(--reticle-distance));
+}
+
+.game-crosshair-reticle[data-shape='t'] [data-arm='top'],
+.game-crosshair-reticle[data-shape='dot'] [data-arm] {
+  display: none;
+}
+
+.game-crosshair-reticle[data-shape='dot']::after {
+  top: 50%;
+  left: 50%;
+  width: var(--reticle-thickness);
+  height: var(--reticle-thickness);
+  translate: -50% -50%;
+  content: '';
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(.game-crosshair-option:hover, .game-crosshair-option:focus-within, .game-crosshair-preview:hover)
+    .game-crosshair-reticle[data-dynamic='true'] {
+    --reticle-distance: calc(var(--reticle-gap) + 3px);
+  }
+}
+
 .game-settings-footer {
   justify-content: space-between;
   gap: .5rem;
+}
+
+@media (max-width: 720px) {
+  .game-settings-tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 640px) {
   #game-menu {
     inset-inline: 1rem;
     margin-inline: auto;
+  }
+
+  #game-menu[data-page='settings'] {
+    width: calc(100vw - 2rem);
+  }
+}
+
+@media (max-width: 440px) {
+  .game-crosshair-presets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .game-crosshair-controls {
+    grid-template-columns: 1fr;
+  }
+
+  .game-crosshair-current {
+    grid-template-rows: minmax(4rem, 1fr) auto;
+    padding-top: 0;
   }
 }
 

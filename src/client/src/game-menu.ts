@@ -1,4 +1,7 @@
 import { DEFAULT_SETTINGS, HUD_MIN_WIDTH, SETTINGS_KEY, hudVirtualWidth, readSettings, settingsCommands } from './game-settings';
+import { installGameSettingsUI, type PlayerNameSettings } from './game-settings-ui';
+import { resetKeybindings } from './keybindings';
+import { applyScreenSettings } from './screen-settings';
 import { chatCommand } from './commands';
 import type { GoldroomUI } from './engine';
 import type { GameVoice } from './voice';
@@ -13,29 +16,19 @@ const pageText: Record<MenuPage, [string, string]> = {
 
 export function installGameMenu(
   runCommand: (command: string) => void, nativeUI: GoldroomUI, voice: GameVoice | undefined, leave: () => void,
+  playerName: PlayerNameSettings,
 ) {
   const canvas = document.querySelector<HTMLCanvasElement>('#canvas')!;
   const dialog = document.querySelector<HTMLDialogElement>('#game-menu')!;
   const trigger = document.querySelector<HTMLButtonElement>('#game-menu-trigger')!;
-  const form = document.querySelector<HTMLFormElement>('#game-settings-form')!;
   const title = document.querySelector('#game-menu-title')!;
   const note = document.querySelector('#game-menu-note')!;
+  const closeButton = document.querySelector<HTMLButtonElement>('#game-menu-close')!;
   const resume = document.querySelector<HTMLButtonElement>('#game-resume')!;
   const openSettings = document.querySelector<HTMLButtonElement>('#game-open-settings')!;
   const adminButton = document.querySelector<HTMLButtonElement>('#game-admin')!;
   const askLeave = document.querySelector<HTMLButtonElement>('#game-ask-leave')!;
   const stay = document.querySelector<HTMLButtonElement>('#game-leave-cancel')!;
-  const fields = {
-    hud: form.querySelector<HTMLSelectElement>('[name="hud"]')!,
-    crosshairSize: form.querySelector<HTMLSelectElement>('[name="crosshairSize"]')!,
-    crosshairColor: form.querySelector<HTMLSelectElement>('[name="crosshairColor"]')!,
-    crosshairDynamic: form.querySelector<HTMLInputElement>('[name="crosshairDynamic"]')!,
-    volume: form.querySelector<HTMLInputElement>('[name="volume"]')!,
-    sensitivity: form.querySelector<HTMLInputElement>('[name="sensitivity"]')!,
-  };
-  const volumeValue = form.querySelector('[data-value-for="volume"]')!;
-  const sensitivityValue = form.querySelector('[data-value-for="sensitivity"]')!;
-  const numberFormat = new Intl.NumberFormat('ru', { maximumFractionDigits: 1 });
   const heldKeys = new Map<string, KeyboardEvent>();
   const heldButtons = new Map<number, MouseEvent>();
   let settings = { ...DEFAULT_SETTINGS };
@@ -54,13 +47,16 @@ export function installGameMenu(
   } catch { /* The game can run with storage disabled. */ }
   // The client DLL reads the HUD dimensions during video initialization.
   const activeHudSize = settings.hud;
+  const settingsUI = installGameSettingsUI(playerName, Boolean(voice), () => settings, applySettings);
 
   function showPage(next: MenuPage, focus: HTMLElement): void {
     page = next;
+    dialog.dataset.page = next;
     for (const section of ['home', 'settings', 'leave'] as const) {
       document.getElementById(`game-menu-${section}`)!.hidden = next !== section;
     }
     [title.textContent, note.textContent] = pageText[next];
+    closeButton.setAttribute('aria-label', next === 'home' ? 'Закрыть меню' : 'Назад в меню матча');
     if (dialog.open) focus.focus();
   }
 
@@ -158,6 +154,10 @@ export function installGameMenu(
       return;
     }
     if (event.key === 'Escape' || event.code === 'Escape') {
+      if (dialog.open && event.isComposing) {
+        event.stopImmediatePropagation();
+        return;
+      }
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!event.repeat) {
@@ -178,6 +178,7 @@ export function installGameMenu(
       }
     } else if (dialog.open) {
       // Native controls keep their default keyboard behavior. SDL must not see the keys.
+      settingsUI.handleKeydown(event);
       event.stopImmediatePropagation();
     } else {
       if (event.isTrusted && !event.repeat) voice?.unlockPlayback();
@@ -252,44 +253,19 @@ export function installGameMenu(
     runCommand(`hud_scale ${width}`);
   }
 
-  function displaySettings(): void {
-    fields.hud.value = String(settings.hud);
-    fields.crosshairSize.value = settings.crosshairSize;
-    fields.crosshairColor.value = settings.crosshairColor;
-    fields.crosshairDynamic.checked = settings.crosshairDynamic;
-    fields.volume.value = String(settings.volume);
-    fields.sensitivity.value = String(settings.sensitivity);
-    displayRanges();
-  }
-
-  function displayRanges(): void {
-    volumeValue.textContent = `${Math.round(fields.volume.valueAsNumber * 100)}%`;
-    sensitivityValue.textContent = numberFormat.format(fields.sensitivity.valueAsNumber);
-  }
-
   function applySettings(next: typeof settings): void {
     const previousCommands = settingsCommands(settings);
     settings = next;
     settingsCommands(settings).forEach((command, index) => {
       if (command !== previousCommands[index]) runCommand(command);
     });
+    applyScreenSettings(settings);
+    voice?.setPreferences(settings);
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch { /* Settings still apply for the running game. */ }
+    settingsUI.display();
   }
-
-  form.addEventListener('submit', (event) => event.preventDefault());
-  form.addEventListener('input', displayRanges);
-  form.addEventListener('change', () => {
-    applySettings(readSettings(JSON.stringify({
-      hud: Number(fields.hud.value),
-      crosshairSize: fields.crosshairSize.value,
-      crosshairColor: fields.crosshairColor.value,
-      crosshairDynamic: fields.crosshairDynamic.checked,
-      volume: fields.volume.valueAsNumber,
-      sensitivity: fields.sensitivity.valueAsNumber,
-    })));
-  });
 
   dialog.addEventListener('cancel', (event) => {
     event.preventDefault();
@@ -297,12 +273,13 @@ export function installGameMenu(
   });
   trigger.onclick = () => openMenu(false);
   resume.onclick = () => closeMenu();
-  document.getElementById('game-menu-close')!.onclick = back;
-  openSettings.onclick = () => showPage('settings', fields.hud);
+  closeButton.onclick = back;
+  openSettings.onclick = () => showPage('settings', settingsUI.open());
   document.getElementById('game-settings-back')!.onclick = back;
   document.getElementById('game-reset-settings')!.onclick = () => {
+    if (!window.confirm('Сбросить игровые настройки и клавиши?')) return;
     applySettings({ ...DEFAULT_SETTINGS });
-    displaySettings();
+    resetKeybindings();
   };
   document.getElementById('game-team')!.onclick = () => {
     closeMenu();
@@ -345,9 +322,10 @@ export function installGameMenu(
   }
 
   function init(): void {
-    displaySettings();
+    settingsUI.display();
     runCommand('bind t goldroom_chat');
-    runCommand('hud_saytext 1');
+    applyScreenSettings(settings);
+    voice?.setPreferences(settings);
     runCommand(`hud_scale_minimal_width ${HUD_MIN_WIDTH}`);
     updateHud();
     settingsCommands(settings).forEach(runCommand);
