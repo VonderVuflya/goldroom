@@ -4,7 +4,7 @@ type MenuPage = 'home' | 'settings' | 'leave';
 
 const pageText: Record<MenuPage, [string, string]> = {
   home: ['Меню матча', 'Матч продолжается, пока меню открыто.'],
-  settings: ['Настройки игры', 'Изменения применяются сразу и сохраняются в этом браузере.'],
+  settings: ['Настройки игры', 'Настройки сохраняются в этом браузере.'],
   leave: ['Покинуть матч?', 'Вы отключитесь от сервера и вернётесь на экран входа.'],
 };
 
@@ -43,6 +43,8 @@ export function installGameMenu(runCommand: (command: string) => void, leave: ()
   try {
     settings = readSettings(localStorage.getItem(SETTINGS_KEY));
   } catch { /* The game can run with storage disabled. */ }
+  // The client DLL reads the HUD dimensions during video initialization.
+  const activeHudSize = settings.hud;
 
   function showPage(next: MenuPage, focus: HTMLElement): void {
     page = next;
@@ -78,12 +80,14 @@ export function installGameMenu(runCommand: (command: string) => void, leave: ()
     restorePointer = relock;
     showPage('home', resume);
     dialog.showModal();
+    trigger.hidden = true;
     if (document.pointerLockElement === canvas) document.exitPointerLock();
   }
 
   function closeMenu(relock = true): void {
     dialog.close();
     canvas.focus({ preventScroll: true });
+    trigger.hidden = !active || document.pointerLockElement === canvas;
     if (restorePointer && relock && document.pointerLockElement !== canvas) {
       // Some browsers require a fresh click after the user releases the pointer with Esc.
       // If this request is declined, the next click on the engine canvas can re-lock.
@@ -136,7 +140,7 @@ export function installGameMenu(runCommand: (command: string) => void, leave: ()
   document.addEventListener('pointerlockchange', () => {
     const wasLocked = locked;
     locked = document.pointerLockElement === canvas;
-    trigger.hidden = !active || locked;
+    trigger.hidden = !active || locked || dialog.open;
     if (wasLocked && !locked && document.hasFocus() && performance.now() - consoleShortcut > 500) {
       // A browser can consume Esc and notify us only through the lost pointer lock.
       openMenu(true);
@@ -150,7 +154,7 @@ export function installGameMenu(runCommand: (command: string) => void, leave: ()
 
   function updateHud(): void {
     if (!active || !canvas.clientWidth || !canvas.width || !canvas.height) return;
-    const width = hudVirtualWidth(canvas.clientWidth, canvas.width, canvas.height, settings.hud);
+    const width = hudVirtualWidth(canvas.clientWidth, canvas.width, canvas.height, activeHudSize);
     if (width === lastHudWidth) return;
     lastHudWidth = width;
     runCommand(`hud_scale ${width}`);
@@ -177,7 +181,6 @@ export function installGameMenu(runCommand: (command: string) => void, leave: ()
     settingsCommands(settings).forEach((command, index) => {
       if (command !== previousCommands[index]) runCommand(command);
     });
-    updateHud();
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch { /* Settings still apply for the running game. */ }

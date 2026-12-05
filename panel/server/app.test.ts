@@ -127,13 +127,15 @@ test('one-use tickets bind a live player to an account and follow grants and ses
   const game = '/public/game/' + url.pathname.split('/')[2];
   const activation = await api(game + '/activate', 'POST', { code }, '');
   expect(activation.status).toBe(200);
-  expect((await activation.json()).nickname).toBe('other');
+  const { id: accountId, nickname } = await activation.json();
+  expect(nickname).toBe('other');
   expect((await api(game + '/activate', 'POST', { code }, '')).status).toBe(401);
   expect((await api(game + '/ticket', 'POST', undefined, playerSession)).status).toBe(401);
   const setCookie = activation.headers.get('set-cookie')!;
   expect(setCookie).toContain('HttpOnly; SameSite=Strict;');
   const gameCookie = setCookie.split(';')[0];
-  const ticket = await api(game + '/ticket', 'POST', undefined, gameCookie);
+  expect((await api(game + '/ticket', 'POST', { id: 'legacy-vonder' }, gameCookie)).status).toBe(401);
+  const ticket = await api(game + '/ticket', 'POST', { id: accountId }, gameCookie);
   expect(ticket.status).toBe(200);
   const { ticket: secret } = await ticket.json();
   const digest = createHash('sha256').update(secret).digest('hex');
@@ -162,7 +164,7 @@ test('one-use tickets bind a live player to an account and follow grants and ses
   expect(await sync('roles')).toEqual([false]);
   expect((await api('/api/logout', 'POST', undefined, playerSession)).status).toBe(200);
   expect(await sync('roles')).toEqual([null]);
-  expect((await api(game + '/ticket', 'POST', undefined, gameCookie)).status).toBe(401);
+  expect((await api(game + '/ticket', 'POST', { id: accountId }, gameCookie)).status).toBe(401);
   const publicLink = await api('/public/play', 'GET', undefined, '');
   expect(publicLink.headers.get('location')).not.toContain('auth=');
 });
@@ -189,7 +191,8 @@ test('settings persistence, modes and invitations', async () => {
   const view = await (await api(url)).text();
   expect(view).not.toContain('test-room-only');
   const invite = (await (await api(url + '/invite', 'POST')).json()).url;
-  expect((await fetch(invite)).status).toBe(200);
+  writeFileSync(join(tmp, 'rooms', id, 'state.json'), JSON.stringify({ online: false }));
+  expect((await fetch(invite, { redirect: 'manual' })).status).toBe(200);
   writeFileSync(
     join(tmp, 'rooms', id, 'state.json'),
     JSON.stringify({ online: true, map: 'de_dust2' }),

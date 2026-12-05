@@ -2,7 +2,7 @@
 #include <amxmisc>
 
 const GAME_ADMIN = ADMIN_KICK | ADMIN_SLAY | ADMIN_MAP | ADMIN_VOTE | ADMIN_MENU;
-new g_key[33];
+new g_key[40];
 new g_userid[33], g_nonce[33];
 new Float:g_lease[33];
 
@@ -13,11 +13,14 @@ public plugin_init() {
     register_clcmd("say_team /admin", "admin_menu");
     register_clcmd("amx_restart", "restart_round", ADMIN_MAP, "- restart the round");
 
-    new file = fopen("/run/cs16-room/.auth-key", "rt");
+    new file = fopen("addons/amxmodx/data/.cs16-auth.secret", "rt");
     if (file) {
         fgets(file, g_key, charsmax(g_key));
         fclose(file);
+        trim(g_key);
     }
+    if (strlen(g_key) != 32)
+        g_key[0] = 0;
     set_task(1.0, "expire_permissions", .flags = "b");
 }
 

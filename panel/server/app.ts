@@ -174,7 +174,7 @@ if (ownerFile && !owner) {
 }
 if (owner && !db.query('SELECT 1 FROM rooms LIMIT 1').get())
   createRoom(owner, 'Counter-Strike 1.6', 'de_dust2', 'Classic');
-listenForGameAuth(resolve(root, '.game-auth.sock'));
+await listenForGameAuth(resolve(root, '.game-auth.sock'));
 function send(id: string, lines: string[]) {
   let fd;
   try {
@@ -404,7 +404,7 @@ const server = Bun.serve({
           const activated = activate.immediate(code, room.id);
           if (!activated) return fail(401, 'Ссылка входа истекла. Открой игру из панели снова.');
           const age = Math.max(0, Math.ceil((activated.expires - Date.now()) / 1000));
-          return json({ nickname: activated.user.nickname }, 200, {
+          return json({ id: activated.user.id, nickname: activated.user.nickname }, 200, {
             'Set-Cookie': 'cs_game=' + activated.secret + '; Path=' + path +
               '; HttpOnly; SameSite=Strict; Max-Age=' + age +
               (gameOrigin.startsWith('https:') ? '; Secure' : ''),
@@ -413,8 +413,11 @@ const server = Bun.serve({
         const state = snapshot(room.id, desired(room.id));
         if (!state.online || !state.instanceId) fail(503, 'Игровой сервер ещё запускается.');
         const gameCookie = readCookie(req, 'cs_game');
-        if (tokenPattern.test(gameCookie)) throttle('game:' + sha(gameCookie), 20);
-        const ticket = engineTicket(gameCookie, room.id, state.instanceId);
+        if (!tokenPattern.test(gameCookie)) return fail(401, 'Игровая сессия истекла. Открой игру из панели снова.');
+        throttle('game:' + sha(gameCookie), 20);
+        const { id } = await body(req);
+        if (typeof id !== 'string') return fail(400, 'Не удалось определить игровой аккаунт.');
+        const ticket = engineTicket(gameCookie, room.id, state.instanceId, id);
         if (!ticket) fail(401, 'Игровая сессия истекла. Открой игру из панели снова.');
         return json({ ticket });
       }

@@ -92,13 +92,14 @@
           <fieldset>
             <legend>Интерфейс и прицел</legend>
             <label class="game-setting">Размер HUD и игровых меню
-              <select name="hud">
+              <select name="hud" aria-describedby="game-hud-note">
                 <option value="100">100%</option>
                 <option value="125">125%</option>
                 <option value="150">150%</option>
                 <option value="175">175%</option>
               </select>
             </label>
+            <p id="game-hud-note" class="game-setting-help">Размер HUD обновится при следующем входе в матч.</p>
             <label class="game-setting">Размер прицела
               <select name="crosshairSize">
                 <option value="auto">Авто</option>

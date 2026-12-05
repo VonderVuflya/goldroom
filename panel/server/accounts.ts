@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { lstatSync, unlinkSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { db } from './storage';
 
 export const sha = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -47,13 +49,13 @@ export const activate = db.transaction((code: string, room: string) => {
   return { secret, expires: launch.expires, user: account(launch.user)! };
 });
 
-export function engineTicket(gameSecret: string, room: string, instance: string) {
+export function engineTicket(gameSecret: string, room: string, instance: string, accountId: string) {
   if (!tokenPattern.test(gameSecret)) return null;
   const game = sha(gameSecret);
   if (!db.query(
     `SELECT 1 FROM game_sessions JOIN sessions ON sessions.token=game_sessions.session
-      WHERE game_sessions.digest=? AND room=? AND sessions.expires>?`,
-  ).get(game, room, Date.now())) return null;
+      WHERE game_sessions.digest=? AND room=? AND sessions.user=? AND sessions.expires>?`,
+  ).get(game, room, accountId, Date.now())) return null;
   const secret = token();
   db.query('INSERT INTO engine_tickets(digest,game,instance,expires) VALUES(?,?,?,?)')
     .run(sha(secret), game, instance, Date.now() + 60_000);
@@ -84,7 +86,25 @@ const binding = (digest: string, room: string, instance: string) => {
 
 // The room supervisor uses this listener over the protected shared room directory.
 // The HTTP gateway has no route to this socket.
-export function listenForGameAuth(unix: string) {
+export async function listenForGameAuth(unix: string) {
+  const stale = lstatSync(unix, { throwIfNoEntry: false });
+  if (stale) {
+    if (!stale.isSocket()) throw Error('Game authorization endpoint is not a Unix socket');
+    await new Promise<void>((ready, reject) => {
+      const peer = createConnection(unix);
+      peer.once('connect', () => {
+        peer.destroy();
+        reject(Error('Game authorization socket is already serving requests'));
+      });
+      peer.once('error', error => {
+        if (error.code === 'ECONNREFUSED' || error.code === 'ENOENT') ready();
+        else reject(error);
+      });
+    });
+    const current = lstatSync(unix, { throwIfNoEntry: false });
+    if (current?.isSocket() && current.ino === stale.ino && current.dev === stale.dev)
+      unlinkSync(unix);
+  }
   const previous = process.umask(0o077);
   try {
     Bun.serve({
