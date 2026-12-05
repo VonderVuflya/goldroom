@@ -1,15 +1,28 @@
 import { Net, type Packet, Xash3D, type Xash3DOptions } from 'xash3d-fwgs';
+import { bindLiveHeap } from './wasm-heap';
 
 export class Xash3DWebRTC extends Xash3D {
+  private readonly memory: WebAssembly.Memory;
   private channel?: RTCDataChannel;
   private ws?: WebSocket;
   private peer?: RTCPeerConnection;
   private candidates: RTCIceCandidateInit[] = [];
   private wasRemote = false;
 
-  constructor(opts?: Xash3DOptions) {
-    super(opts);
+  constructor(opts: Xash3DOptions = {}) {
+    // Keep the memory limits of the bundled Emscripten runtime, in 64 KiB pages.
+    const wasmMemory = new WebAssembly.Memory({ initial: 2048, maximum: 32768 });
+    const module = { ...opts.module, wasmMemory };
+    super({ ...opts, module });
+    this.memory = wasmMemory;
     this.net = new Net(this);
+  }
+
+  async init(): Promise<void> {
+    await super.init();
+    // The wrapper exports snapshots of the heap views. Net needs the current
+    // views after memory growth detaches the buffers it started with.
+    bindLiveHeap(this.em!, this.memory);
   }
 
   private initConnection(onReady: () => void) {
