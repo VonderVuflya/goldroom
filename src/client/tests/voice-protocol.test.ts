@@ -32,6 +32,7 @@ test('accepts authenticated room state and per-speaker silence controls', () => 
 test('capture emits a full PCM frame from a 44.1 kHz microphone across render blocks', () => {
   type Processor = new (options: { processorOptions: { outputRate: number; frameSamples: number } }) => {
     process(inputs: Float32Array[][]): boolean;
+    port: { onmessage(event: { data: string }): void };
   };
   const processors = new Map<string, Processor>();
   const frames: ArrayBuffer[] = [];
@@ -46,6 +47,7 @@ test('capture emits a full PCM frame from a 44.1 kHz microphone across render bl
   const Capture = processors.get('goldroom-voice-capture');
   assert.ok(Capture);
   const capture = new Capture({ processorOptions: { outputRate: 16_000, frameSamples: 320 } });
+  assert.equal(capture.process([]), true);
   const samples = new Float32Array(882).fill(0.25, 0, 441).fill(-0.25, 441);
   for (let index = 0; index < samples.length; index += 128) {
     capture.process([[samples.subarray(index, index + 128)]]);
@@ -56,4 +58,7 @@ test('capture emits a full PCM frame from a 44.1 kHz microphone across render bl
   for (let index = 0; index < 320; index++) {
     assert.equal(frame.getInt16(index * 2, true), index < 160 ? 8192 : -8192);
   }
+  capture.port.onmessage({ data: 'stop' });
+  assert.equal(capture.process([[samples]]), false);
+  assert.equal(frames.length, 1);
 });

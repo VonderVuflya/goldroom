@@ -195,7 +195,10 @@ export class GameVoice {
     const capture = this.capture;
     if (!capture) return;
     this.capture = undefined;
-    capture.worklet?.port.close();
+    if (capture.worklet) {
+      capture.worklet.port.postMessage('stop');
+      capture.worklet.port.close();
+    }
     capture.source?.disconnect();
     capture.worklet?.disconnect();
     stopTracks(capture.stream);
