@@ -316,6 +316,8 @@ function start(
     menu.init();
     installKeybindings(command => engine.Cmd_ExecuteString(command));
     engine.Cmd_ExecuteString('_vgui_menus 0');
+    // Keep console history available without drawing duplicate notices over the match HUD.
+    engine.Cmd_ExecuteString('con_notifytime 0');
     engine.Cmd_ExecuteString('setinfo _grhud 1');
     if (!window.matchMedia('(hover: hover)').matches) {
       engine.Cmd_ExecuteString('touch_enable 1');
