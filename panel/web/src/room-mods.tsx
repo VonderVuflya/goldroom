@@ -64,7 +64,7 @@ function ModList({ mods, busy, onAction }: {
                   <span className={`mod-state${mod.active === true ? " mod-state-live" : ""}`}>
                     {mod.active === true ? "Работает" : mod.active === false ? "Не активен" : "Нет данных от движка"}
                   </span>
-                  {mod.restartRequired && <span className="mod-state mod-state-wait">Нужен перезапуск</span>}
+                  {mod.restartRequired && <span className="mod-state mod-state-wait">Ожидает применения</span>}
                 </div>
               )}
               {mod.runtimeError && <p className="mod-error"><CircleAlert size={16} aria-hidden="true" /> Ошибка движка: {mod.runtimeError}</p>}
@@ -209,11 +209,11 @@ export function RoomModManager({ path, online, busy, mutate }: {
         {isReadOnly && <p className="muted">У вас есть доступ к просмотру модов этой комнаты.</p>}
         {data.restartRequired && <div className="mod-notice mod-restart">
           <div>
-            <strong>{online ? "Моды ожидают перезапуска сервера" : "Моды применятся при следующем запуске"}</strong>
-            {online && <p className="muted">Полный перезапуск прервёт текущий матч.</p>}
+            <strong>{online ? "Моды применятся после текущего раунда" : "Моды применятся при следующем запуске"}</strong>
+            {online && <p className="muted">Во время ожидания соперников изменения вступят в силу сразу. Сервер перезапустится, игрокам потребуется подключиться заново.</p>}
           </div>
           {data.canRestart && online && <Button type="button" variant="outline" disabled={locked}
-            onClick={() => setConfirmation({ kind: "restart" })}><RotateCcw size={16} aria-hidden="true" /> Перезапустить сервер</Button>}
+            onClick={() => setConfirmation({ kind: "restart" })}><RotateCcw size={16} aria-hidden="true" /> Перезапустить сейчас</Button>}
         </div>}
         <div className="mod-columns">
           <section className="mod-group" id="mod-installed" tabIndex={-1} aria-labelledby="mod-installed-title">

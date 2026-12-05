@@ -1,7 +1,7 @@
 import font0 from './client-libs/font0_cp1251.fnt?url';
 import font1 from './client-libs/font1_cp1251.fnt?url';
 import font2 from './client-libs/font2_cp1251.fnt?url';
-import { getRoomUrls, readLiveRoom, roomChanged, type LiveRoom } from './assets';
+import { getRoomUrls, readLiveRoom, type LiveRoom } from './assets';
 import { readRoomPassword } from './commands';
 import { createEngine, type GoldroomUI } from './engine';
 import { gameAuth } from './game-auth';
@@ -11,6 +11,7 @@ import { installKeybindings } from './keybindings';
 import { getGameFiles } from './gamefiles';
 import { showDesktop, updateProgress, updateStatus } from './desktop';
 import { installMatchHud } from './match-hud';
+import { createMatchRoomState } from './match-room-state';
 import { installTeamPicker } from './team-picker';
 import { createHudTextLayer } from './hud-text-layer';
 import { loadHudArt } from './hud-art';
@@ -87,10 +88,10 @@ async function initApp() {
     const state = current ?? live;
     playButton.onclick = () => {
       if (account.hasRoom) voice.unlockPlayback();
-      void startWithAccount(engine, state, password);
+      void startWithAccount(engine, map, state, password);
     };
     playButton.disabled = false;
-    if (autoJoin) void startWithAccount(engine, state, password);
+    if (autoJoin) void startWithAccount(engine, map, state, password);
   } catch (error) {
     console.error('Failed to load game:', error);
     updateStatus(error instanceof Error ? error.message : 'Failed to load the game.');
@@ -142,18 +143,19 @@ async function initEngine(requested: string | null): Promise<{ engine: Xash3DWeb
   return { engine, map };
 }
 
-async function getLiveRoom(loading?: { password: string | null }): Promise<LiveRoom | null> {
+async function getLiveRoom(loading?: { password: string | null }, cancel?: AbortSignal): Promise<LiveRoom | null> {
   try {
     const headers = new Headers();
     if (loading) {
       headers.set('X-CS16-Loading', '1');
       if (loading.password) headers.set('X-CS16-Room-Key', loading.password);
     }
+    const timeout = AbortSignal.timeout(3_000);
     const response = await fetch(room.state, {
       cache: 'no-store',
       mode: 'same-origin',
       redirect: 'error',
-      signal: AbortSignal.timeout(3_000),
+      signal: cancel ? AbortSignal.any([cancel, timeout]) : timeout,
       headers,
     });
     return response.ok ? readLiveRoom(await response.json()) : null;
@@ -180,21 +182,17 @@ function rejoin(map: string | null, password: string | null, autoStart: boolean)
   window.location.reload();
 }
 
-async function watchRoom(previous: LiveRoom, password: string | null): Promise<void> {
-  const current = await getLiveRoom();
-  if (current && roomChanged(previous, current)) {
-    rejoin(current.map, password, true);
-    return;
-  }
-  const baseline = current?.instanceId ? current : previous;
-  window.setTimeout(() => void watchRoom(baseline, password), 2_000);
-}
-
-async function startWithAccount(engine: Xash3DWebRTC, state: LiveRoom | null, password: string | null) {
+async function startWithAccount(engine: Xash3DWebRTC, map: string, state: LiveRoom | null, password: string | null) {
   playButton.disabled = true;
   try {
+    const current = account.hasRoom || state ? await getLiveRoom() : null;
+    if (current && current.map !== map) {
+      rejoin(current.map, password, true);
+      return;
+    }
+    await engine.connect(room.websocket);
     const credentials = await account.ticket();
-    start(engine, state, password, credentials);
+    start(engine, current ?? { map, instanceId: state?.instanceId ?? null }, password, credentials);
   } catch (error) {
     updateStatus(error instanceof Error ? error.message : 'Could not sign in to the game.');
     playButton.disabled = false;
@@ -202,7 +200,7 @@ async function startWithAccount(engine: Xash3DWebRTC, state: LiveRoom | null, pa
 }
 
 function start(
-  engine: Xash3DWebRTC, state: LiveRoom | null, password: string | null,
+  engine: Xash3DWebRTC, state: LiveRoom, password: string | null,
   credentials: Awaited<ReturnType<typeof account.ticket>>,
 ): void {
   const initialName = playerName.save();
@@ -222,7 +220,14 @@ function start(
     onRoster: roster => picker.updateRoster(roster),
     localize, weaponIcon,
   });
+  const roomState = createMatchRoomState(state, {
+    readRoom: signal => getLiveRoom(undefined, signal),
+    readRound: credentials ? round => account.roundState(credentials.roleToken, round) : undefined,
+    setAdmin: allowed => menu.setAdmin(allowed),
+    rejoin: map => rejoin(map, password, true),
+  });
   nativeUI.onGoldroomUserMessage = (name, payload) => {
+    if (roomState.onMessage(name, payload)) return true;
     const picked = picker.handleMessage(name, payload);
     return picked || hud.onUserMessage(name, payload);
   };
@@ -240,9 +245,8 @@ function start(
   });
   let finished = false;
   let matchActive = false;
+  let joined = false;
   nativeUI.hideGoldroomNativeHud = part => part === 'timer' && matchActive;
-  let roleGeneration = 0;
-  let roleTimer: number | undefined;
   let joinTimer: number | undefined;
 
   function showRetry(message: string): void {
@@ -265,47 +269,52 @@ function start(
     showRetry(message);
   }
 
-  async function pollRole(token: string, generation: number): Promise<void> {
-    const admin = await account.role(token).catch(() => false);
-    if (finished || generation !== roleGeneration) return;
-    menu.setAdmin(admin);
-    roleTimer = window.setTimeout(() => void pollRole(token, generation), 1_000);
+  function recoverConnection(message: string): void {
+    if (finished) return;
+    finish(message);
+    void roomState.recover();
   }
 
   function updateMatchState(active: boolean): void {
     if (active && finished) return;
     const wasActive = matchActive;
+    roomState.setActive(active);
+    if (active && !wasActive && joined && credentials) {
+      // Xash can finish a new sign-on before the room snapshot catches up.
+      // The old ticket was consumed on the previous sign-on.
+      rejoin(null, password, true);
+      return;
+    }
     matchActive = active;
     if (active !== wasActive) voice.setSession(active && credentials ? () => account.openVoice(credentials.roleToken) : undefined);
-    roleGeneration++;
-    window.clearTimeout(roleTimer);
     gameLabels.setActive(active);
     hud.setActive(active);
     if (!active && (wasActive || finished)) picker.reset();
     menu.setActive(active);
     showDesktop(!active);
     if (active) {
+      joined = true;
       window.clearTimeout(joinTimer);
       joinTimer = undefined;
       playButton.disabled = true;
       window.addEventListener('beforeunload', promptOnLeave);
-      if (credentials) void pollRole(credentials.roleToken, roleGeneration);
     } else if (wasActive && !finished) {
       window.removeEventListener('beforeunload', promptOnLeave);
       showRetry('Вы отключены от матча.');
+      void roomState.recover();
     }
   }
 
   nativeUI.onGoldroomMatchState = (active) => {
     const failedJoin = !active && joinTimer !== undefined;
     queueMicrotask(() => {
-      if (failedJoin) finish('Не удалось войти в матч.');
+      if (failedJoin) recoverConnection('Не удалось войти в матч.');
       else updateMatchState(active);
     });
   };
-  engine.onDisconnect = () => finish('Соединение с игровой комнатой потеряно.');
+  engine.onDisconnect = () => recoverConnection('Соединение с игровой комнатой потеряно.');
   if (!engine.connected) {
-    finish('Соединение с игровой комнатой потеряно.');
+    recoverConnection('Соединение с игровой комнатой потеряно.');
     return;
   }
   updateStatus('Подключение к матчу…');
@@ -331,7 +340,7 @@ function start(
       window.setTimeout(() => engine.Cmd_ExecuteString('setinfo _cs16 ""'), 60_000);
     }
     engine.Cmd_ExecuteString('connect 127.0.0.1:8080');
-    joinTimer = window.setTimeout(() => finish('Не удалось войти в матч.'), 45_000);
+    joinTimer = window.setTimeout(() => recoverConnection('Не удалось войти в матч.'), 45_000);
   }] });
   try {
     engine.main();
@@ -339,8 +348,6 @@ function start(
     console.error('Failed to start game:', error);
     finish('Не удалось запустить игровой движок.');
   }
-
-  if (state) void watchRoom(state, password);
 }
 
 void initApp();

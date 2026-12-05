@@ -1,6 +1,7 @@
 import type { ServerWebSocket, WebSocketHandler } from 'bun';
-import { voicePermission, type VoicePermission } from './game-connections';
-import { desired } from './storage';
+import { join } from 'node:path';
+import { gameRound, voicePermission, type VoicePermission } from './game-connections';
+import { desired, dir, readJson } from './storage';
 
 export const voiceProtocol = 'cs16-voice';
 const frameBytes = 640; // 20 ms of signed 16-bit mono PCM at 16 kHz.
@@ -18,6 +19,9 @@ export type VoiceSocketData = {
 type Socket = ServerWebSocket<VoiceSocketData>;
 type VoiceRoom = { enabled: boolean; sockets: Map<string, Socket> };
 const rooms = new Map<string, VoiceRoom>();
+type VoiceChange = { instance: string; round: number | undefined; muted: boolean };
+const pendingMutes = new Map<string, Map<string, VoiceChange>>();
+const observedRoom = (id: string) => readJson(join(dir(id), 'state.json'), {});
 // The rate limit survives WebSocket reconnections by the same live game connection.
 const rates = new WeakMap<VoicePermission, { frames: number; now: number; lastStop: number }>();
 
@@ -52,22 +56,41 @@ function silence(room: VoiceRoom, sender: Socket) {
 }
 
 export function reconcileVoiceRoom(id: string) {
+  if (!rooms.has(id) && !pendingMutes.has(id)) return;
+  const observed = observedRoom(id);
   for (const socket of rooms.get(id)?.sockets.values() ?? [])
     if (!isLive(socket)) socket.close(1008, 'Game connection ended');
+  updateRoomVoice(id, observed.online === true && observed.voiceEnabled === true);
+  const pending = pendingMutes.get(id);
+  for (const [connectionId, change] of pending ?? []) {
+    const permission = voicePermission(id, change.instance, connectionId);
+    if (!permission || !observed.online || observed.instanceId !== change.instance) {
+      pending!.delete(connectionId);
+      continue;
+    }
+    const round = gameRound(id, change.instance);
+    if (observed.waitingForOpponents === true || (round !== undefined && round > (change.round ?? 0))) {
+      pending!.delete(connectionId);
+      permission.muted = change.muted;
+      updateVoiceMute(id, connectionId);
+    }
+  }
+  if (!pending?.size) pendingMutes.delete(id);
 }
 
 setInterval(() => {
-  for (const id of rooms.keys()) reconcileVoiceRoom(id);
+  for (const id of new Set([...rooms.keys(), ...pendingMutes.keys()])) reconcileVoiceRoom(id);
 }, 500).unref();
 
 export function closeVoiceRoom(id: string) {
+  pendingMutes.delete(id);
   const room = rooms.get(id);
   if (!room) return;
   rooms.delete(id);
   for (const socket of room.sockets.values()) socket.close(1008, 'Game connection ended');
 }
 
-export function updateRoomVoice(id: string, enabled: boolean) {
+function updateRoomVoice(id: string, enabled: boolean) {
   const room = rooms.get(id);
   if (!room || room.enabled === enabled) return;
   room.enabled = enabled;
@@ -78,12 +101,30 @@ export function updateRoomVoice(id: string, enabled: boolean) {
   }
 }
 
-export function updateVoiceMute(roomId: string, connectionId: string) {
+function updateVoiceMute(roomId: string, connectionId: string) {
   const room = rooms.get(roomId);
   const socket = room?.sockets.get(connectionId);
   if (!room || !socket || !isLive(socket)) return;
   sendState(socket, room);
   if (room.enabled && socket.data.permission.muted) silence(room, socket);
+}
+
+export function queueVoiceMute(room: string, instance: string, id: string, muted: boolean, permission: VoicePermission) {
+  if (permission.muted === muted) {
+    pendingMutes.get(room)?.delete(id);
+    return false;
+  }
+  let pending = pendingMutes.get(room);
+  if (!pending) pendingMutes.set(room, pending = new Map());
+  const previous = pending.get(id);
+  if (previous?.instance !== instance || previous.muted !== muted)
+    pending.set(id, { instance, round: gameRound(room, instance), muted });
+  reconcileVoiceRoom(room);
+  return pending.has(id);
+}
+
+export function voiceMutePending(room: string, instance: string, id: string) {
+  return pendingMutes.get(room)?.get(id)?.instance === instance;
 }
 
 export const voiceWebSocket: WebSocketHandler<VoiceSocketData> = {
@@ -97,6 +138,7 @@ export const voiceWebSocket: WebSocketHandler<VoiceSocketData> = {
       return;
     }
     const { room: roomId, id } = socket.data;
+    reconcileVoiceRoom(roomId);
     let room = rooms.get(roomId);
     if (!room) {
       const settings = desired(roomId);
@@ -104,7 +146,8 @@ export const voiceWebSocket: WebSocketHandler<VoiceSocketData> = {
         socket.close(1008, 'Game connection ended');
         return;
       }
-      room = { enabled: settings.voiceEnabled === true, sockets: new Map() };
+      const observed = observedRoom(roomId);
+      room = { enabled: observed.online === true && observed.voiceEnabled === true, sockets: new Map() };
       rooms.set(roomId, room);
     }
     const previous = room.sockets.get(id);

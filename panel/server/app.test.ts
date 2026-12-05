@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +23,7 @@ beforeAll(async () => {
   mkdirSync(join(tmp, 'db'));
   const ownerPassword = 'test-password-only';
   writeFileSync(join(tmp, 'owner'), ownerPassword);
+  writeFileSync(join(tmp, 'stock-maps'), 'de_dust2\nde_inferno\n');
   const legacy = new Database(join(tmp, 'db', 'platform.sqlite'));
   legacy.run('CREATE TABLE users(id TEXT PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE NOT NULL,hash TEXT NOT NULL)');
   legacy.run('INSERT INTO users VALUES(?,?,?)', ['legacy-vonder', 'vonder', await Bun.password.hash(ownerPassword)]);
@@ -50,6 +51,7 @@ beforeAll(async () => {
       CS16_PLAY_URL: base + '/game/{port}/?map={map}',
       CS16_ROOMS_DIR: join(tmp, 'rooms'),
       CS16_DATA_DIR: join(tmp, 'db'),
+      CS16_STOCK_MAPS: join(tmp, 'stock-maps'),
     },
   });
   for (let i = 0; i < 100; i++) {
@@ -122,7 +124,7 @@ test('game rights follow a confirmed connection, including guests, and reject ol
   const instance = 'instance-one';
   const guestId = 'a'.repeat(43), ownerId = 'b'.repeat(43), replacementId = 'c'.repeat(43);
   const writeState = (...ids: string[]) => writeFileSync(state, JSON.stringify({
-    online: true, map: 'de_dust2', instanceId: instance,
+    online: true, map: 'de_dust2', mode: 'classic', instanceId: instance, accessPassword: 'server-only',
     players: ids.map((connectionId, index) => ({ id: index + 1, name: 'same name', bot: false, connectionId })),
   }));
   writeState(guestId, ownerId);
@@ -155,13 +157,14 @@ test('game rights follow a confirmed connection, including guests, and reject ol
   const owner = await issue(accountId, gameCookie);
   const digest = (secret: string) => createHash('sha256').update(secret).digest('hex');
   const role = async (roleToken: string) => (await (await api(game + '/role', 'POST', { token: roleToken }, '')).json()).gameAdmin;
+  const roundState = (token: string, round: number) => api(game + '/round-state', 'POST', { token, round }, '');
   type Connection = { id: string; ticketDigest?: string; roleDigest?: string; applied?: { revision: string; gameAdmin: boolean } };
-  const sync = async (connections: Connection[], instanceId = instance) => {
+  const sync = async (connections: Connection[], instanceId = instance, round = 0) => {
     const response = await fetch('http://localhost/sync', {
       unix: join(tmp, 'rooms', '.game-auth.sock'),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ room: id, instance: instanceId, connections }),
+      body: JSON.stringify({ room: id, instance: instanceId, round, connections }),
     });
     expect(response.status).toBe(200);
     return (await response.json()).connections;
@@ -175,6 +178,8 @@ test('game rights follow a confirmed connection, including guests, and reject ol
   expect(initialOwner.gameAdmin).toBe(false);
   guestConnection.roleDigest = initial.roleDigest;
   ownerConnection.roleDigest = initialOwner.roleDigest;
+  const warmup = await (await api('/api/rooms/' + id)).json();
+  expect(warmup.state.players[0]).toMatchObject({ connectionId: guestId, gameAdmin: false, rolePending: false });
   const path = '/api/rooms/' + id + '/gameadmin';
   const update = (connectionId: string, roleRevision: string, gameAdmin: boolean, auth = session) =>
     api(path, 'PUT', { connectionId, roleRevision, gameAdmin }, auth);
@@ -183,8 +188,14 @@ test('game rights follow a confirmed connection, including guests, and reject ol
   const [granted] = await sync([guestConnection, ownerConnection]);
   expect(granted.gameAdmin).toBe(true);
   expect(await role(guest.roleToken)).toBe(false);
+  const end = roundState(guest.roleToken, 1);
+  expect(await Promise.race([end, Bun.sleep(50).then(() => 'waiting')])).toBe('waiting');
   guestConnection.applied = { revision: granted.revision, gameAdmin: true };
-  await sync([guestConnection, ownerConnection]);
+  await sync([guestConnection, ownerConnection], instance, 1);
+  expect(await (await end).json()).toEqual({ online: true, map: 'de_dust2', mode: 'Classic', instanceId: instance, gameAdmin: true });
+  expect((await (await roundState(guest.ticket, 1)).json()).gameAdmin).toBe(false);
+  expect((await (await roundState(owner.roleToken, 1)).json()).gameAdmin).toBe(false);
+  expect((await roundState(guest.roleToken, 0)).status).toBe(400);
   expect(await role(guest.roleToken)).toBe(true);
   expect(await role(guest.ticket)).toBe(false);
   expect(await role(owner.roleToken)).toBe(false);
@@ -192,6 +203,12 @@ test('game rights follow a confirmed connection, including guests, and reject ol
   expect(view.state.players[0]).toMatchObject({ connectionId: guestId, gameAdmin: true, rolePending: false });
   expect(JSON.stringify(view)).not.toContain(granted.roleDigest);
   expect((await update(guestId, granted.revision, false)).status).toBe(202);
+  const [revoked] = await sync([guestConnection, ownerConnection], instance, 1);
+  expect(revoked.gameAdmin).toBe(false);
+  expect(await role(guest.roleToken)).toBe(true);
+  guestConnection.applied = { revision: revoked.revision, gameAdmin: false };
+  await sync([guestConnection, ownerConnection], instance, 2);
+  expect((await (await roundState(guest.roleToken, 2)).json()).gameAdmin).toBe(false);
   expect(await role(guest.roleToken)).toBe(false);
   expect((await update(guestId, initial.revision, true)).status).toBe(409);
   writeState(replacementId, ownerId);
@@ -244,6 +261,48 @@ test('room slots and bot controls preserve legacy settings and validate the rost
     expect(JSON.parse(readFileSync(desiredPath, 'utf8')).maxPlayers).toBe(2);
   } finally {
     writeFileSync(desiredPath, JSON.stringify(before));
+    rmSync(statePath, { force: true });
+  }
+});
+test('map and roster actions are queued for the observed room and map', async () => {
+  const url = '/api/rooms/' + id;
+  const room = join(tmp, 'rooms', id);
+  const commands = join(room, 'commands');
+  const desiredPath = join(room, 'desired.json');
+  const statePath = join(room, 'state.json');
+  const before = readFileSync(desiredPath);
+  const live = {
+    online: true, instanceId: 'running-instance', map: 'de_inferno', maxPlayers: 14,
+    players: [{ id: 8, name: 'Human', bot: false }, { id: 9, name: 'YaPB', bot: true }],
+    bots: { auto: false, status: 'ready' },
+  };
+  expect(Bun.spawnSync(['mkfifo', commands]).exitCode).toBe(0);
+  const pipe = openSync(commands, constants.O_RDWR | constants.O_NONBLOCK);
+  try {
+    writeFileSync(statePath, JSON.stringify(live));
+    expect((await api(url + '/map', 'POST', { map: 'de_dust2' })).status).toBe(200);
+    expect((await (await api(url)).json()).state).toMatchObject({ map: 'de_inferno', nextMap: 'de_dust2' });
+    const target = { instanceId: live.instanceId, map: live.map };
+    expect((await api(url + '/kick', 'POST', { ...target, map: 'de_dust2', id: 8 })).status).toBe(409);
+    expect((await api(url + '/kick', 'POST', { ...target, id: 8 })).status).toBe(202);
+    expect((await api(url + '/botkick', 'POST', { ...target, id: 9 })).status).toBe(202);
+    expect((await api(url + '/bots', 'POST', { ...target, team: 'ct' })).status).toBe(202);
+    const frames = Buffer.alloc(512);
+    const size = readSync(pipe, frames, 0, frames.length, null);
+    expect(frames.subarray(0, size).toString()).toBe(
+      'next_round running-instance de_inferno kick #8\n' +
+      'next_round running-instance de_inferno bot_kick #9\n' +
+      'next_round running-instance de_inferno bot_add ct\n',
+    );
+    const appliedMapChangeAt = JSON.parse(readFileSync(desiredPath, 'utf8')).mapChangeAt;
+    writeFileSync(statePath, JSON.stringify({ ...live, map: 'de_dust2', appliedMapChangeAt }));
+    expect((await (await api(url)).json()).state).toMatchObject({ map: 'de_dust2', nextMap: null });
+    writeFileSync(statePath, JSON.stringify({ ...live, appliedMapChangeAt }));
+    expect((await (await api(url)).json()).state).toMatchObject({ map: 'de_inferno', nextMap: null });
+  } finally {
+    closeSync(pipe);
+    rmSync(commands, { force: true });
+    writeFileSync(desiredPath, before);
     rmSync(statePath, { force: true });
   }
 });
@@ -505,10 +564,16 @@ test('voice relays bounded frames only between live connections in an enabled ro
   const frame = Buffer.alloc(640, 42);
   const digest = (secret: string) => createHash('sha256').update(secret).digest('hex');
   const setup = async (room: string, ids: string[]) => {
-    writeFileSync(join(tmp, 'rooms', room, 'state.json'), JSON.stringify({
-      online: true, instanceId: instance, map: 'de_dust2',
+    const observedPath = join(tmp, 'rooms', room, 'state.json');
+    const observed = {
+      online: true, instanceId: instance, map: 'de_dust2', voiceEnabled: false,
       players: ids.map((connectionId, index) => ({ id: index + 1, name: 'same name', bot: false, connectionId })),
-    }));
+    };
+    const applyVoice = (enabled: boolean) => {
+      observed.voiceEnabled = enabled;
+      writeFileSync(observedPath, JSON.stringify(observed));
+    };
+    applyVoice(false);
     const port = (await (await api('/public/rooms/' + room + '/endpoint')).json()).port;
     const path = '/public/game/' + port;
     const tickets = await Promise.all(ids.map(async () => {
@@ -517,17 +582,18 @@ test('voice relays bounded frames only between live connections in an enabled ro
       return await response.json();
     }));
     const reports = ids.map((id, index) => ({ id, ticketDigest: digest(tickets[index].ticket) }));
+    let round = 1;
     const sync = async (next = reports) => {
       const response = await fetch('http://localhost/sync', {
         unix: join(tmp, 'rooms', '.game-auth.sock'),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ room, instance, connections: next }),
+        body: JSON.stringify({ room, instance, round, connections: next }),
       });
       expect(response.status).toBe(200);
     };
     await sync();
-    return { path, tickets, reports, sync };
+    return { path, tickets, reports, sync, applyVoice, nextRound: () => { round++; return sync(); } };
   };
   const open = (path: string, token: string, origin = base) => {
     const socket = new WebSocket(base.replace('http:', 'ws:') + path + '/voice', {
@@ -564,6 +630,7 @@ test('voice relays bounded frames only between live connections in an enabled ro
     expect([1002, 1006]).toContain(await open(room.path, room.tickets[0].roleToken, 'https://other.invalid').closed);
     expect([1002, 1006]).toContain(await open(separateRoom.path, room.tickets[0].roleToken).closed);
     expect((await api('/api/rooms/' + other + '/voice', 'PUT', { enabled: true })).status).toBe(200);
+    separateRoom.applyVoice(true);
 
     const speaker = open(room.path, room.tickets[0].roleToken);
     const listener = open(room.path, room.tickets[1].roleToken);
@@ -582,8 +649,15 @@ test('voice relays bounded frames only between live connections in an enabled ro
     speaker.socket.send(frame);
     await Bun.sleep(25);
     expect(listener.messages.length).toBe(1);
-    expect(await (await enable(true)).json()).toEqual({ enabled: true });
+    expect(await (await enable(true)).json()).toMatchObject({ enabled: true });
     expect(readFileSync(join(tmp, 'rooms', id, 'desired.json'), 'utf8')).toContain('"voiceEnabled":true');
+    expect((await (await api(roomPath)).json()).state).toMatchObject({
+      voiceEnabled: false, desiredVoiceEnabled: true, voicePending: true,
+    });
+    speaker.socket.send(frame);
+    await Bun.sleep(25);
+    expect(listener.messages.length).toBe(1);
+    room.applyVoice(true);
     const visible = (await (await api(roomPath)).json()).state;
     expect(visible.voiceEnabled).toBe(true);
     expect(visible.players[0]).toMatchObject({ connectionId: connections[0], voiceMuted: false });
@@ -602,7 +676,12 @@ test('voice relays bounded frames only between live connections in an enabled ro
     expect(speaker.messages.length).toBe(2);
     expect(outsider.messages.length).toBe(1);
 
-    expect(await (await mute(true)).json()).toEqual({ muted: true });
+    expect(await (await mute(true)).json()).toMatchObject({ muted: true, pending: true });
+    await room.sync();
+    expect((await (await api(roomPath)).json()).state.players[0]).toMatchObject({
+      voiceMuted: false, voiceMutePending: true,
+    });
+    await room.nextRound();
     await waitForCount(speaker.messages, 3);
     await waitForCount(listener.messages, 5);
     expect(speaker.messages[2]).toEqual(state(true, true, speakerAlias));
@@ -612,10 +691,12 @@ test('voice relays bounded frames only between live connections in an enabled ro
     listener.socket.send(frame);
     await waitForCount(speaker.messages, 4);
     expect(speaker.messages[3]).toEqual(Buffer.concat([Buffer.from(listenerAlias), frame]));
-    expect(await (await enable(false)).json()).toEqual({ enabled: false });
+    expect(await (await enable(false)).json()).toMatchObject({ enabled: false });
+    room.applyVoice(false);
     await waitForCount(listener.messages, 6);
     expect(listener.messages[5]).toEqual(state(false, false, listenerAlias));
-    expect(await (await mute(false)).json()).toEqual({ muted: false });
+    expect(await (await mute(false)).json()).toMatchObject({ muted: false, pending: true });
+    await room.nextRound();
     await waitForCount(speaker.messages, 6);
     expect(speaker.messages[5]).toEqual(state(false, false, speakerAlias));
 
@@ -623,7 +704,8 @@ test('voice relays bounded frames only between live connections in an enabled ro
     await waitForCount(renewed.messages, 1);
     expect(renewed.messages[0]).toEqual(state(false, false, speakerAlias));
     expect(await speaker.closed).toBe(1008);
-    expect(await (await enable(true)).json()).toEqual({ enabled: true });
+    expect(await (await enable(true)).json()).toMatchObject({ enabled: true });
+    room.applyVoice(true);
     await waitForCount(renewed.messages, 2);
     await waitForCount(listener.messages, 7);
     for (let i = 0; i < 30; i++) renewed.socket.send(frame);

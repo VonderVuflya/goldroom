@@ -23,6 +23,7 @@ export type Player = {
   roleRevision?: string
   rolePending?: boolean
   voiceMuted?: boolean
+  voiceMutePending?: boolean
 }
 export type MapEntry = string | { name: string; imageUrl?: string }
 export type RecordEntry = Record<string, unknown>
@@ -66,6 +67,10 @@ export type RoomView = {
 type SettingsState = {
   online: boolean
   voiceEnabled: boolean
+  desiredVoiceEnabled: boolean
+  voicePending: boolean
+  nextMap: string | null
+  pendingActions: ({ action: "bots" } | { action: "kick" | "botkick"; id: Id })[]
   instanceId: string | null
   map: string
   mode: string

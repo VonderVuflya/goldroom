@@ -22,3 +22,19 @@ test('panel activation restores the same account identity on a room reload', asy
   assert.deepEqual(requests['/public/game/27016/ticket'], { id: 'alice' });
   assert.deepEqual(await gameAuth(new URL('/game/27017/', url), null).activate(), null);
 });
+
+test('reads the applied room state and game role in one authenticated round request', async (t) => {
+  const history = { state: null };
+  Object.defineProperty(globalThis, 'history', { value: history, configurable: true });
+  t.after(() => Reflect.deleteProperty(globalThis, 'history'));
+  const token = 'R'.repeat(43);
+  const requests: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    requests.push({ url, method: init.method, body: JSON.parse(String(init.body)) });
+    return Response.json({ online: true, map: 'DE_NUKE', mode: 'classic', instanceId: 'live-instance', gameAdmin: true });
+  });
+
+  const auth = gameAuth(new URL('https://game.example/game/28016/'), null);
+  assert.deepEqual(await auth.roundState(token, 17), { map: 'de_nuke', instanceId: 'live-instance', gameAdmin: true });
+  assert.deepEqual(requests, [{ url: '/public/game/28016/round-state', method: 'POST', body: { token, round: 17 } }]);
+});

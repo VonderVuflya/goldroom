@@ -26,6 +26,10 @@ export function createHudTextLayer(list: string, settings: () => CrosshairSettin
   el.hidden = true;
   document.body.append(el);
   const nodes: HTMLSpanElement[] = [];
+  const metrics = document.createElement('canvas').getContext('2d');
+  const font = getComputedStyle(el);
+  const family = font.fontFamily;
+  const weight = font.fontWeight;
   let active = false;
   function install(rt: XashClientRuntime, engine: number, redrawIndex: number) {
     const mem = () => new DataView(rt.heap().buffer);
@@ -49,16 +53,36 @@ export function createHudTextLayer(list: string, settings: () => CrosshairSettin
       catch { return legacy.decode(heap.subarray(pointer, pointer + end)); }
     }
     const canvas = document.querySelector<HTMLCanvasElement>('#canvas')!;
-    function draw(text: string, x: number, y: number, size: number, color: string) {
-      if (!frame || n >= 512 || !text || size < 1) return false;
+    function draw(text: string, x: number, y: number, height: number, advance: number, color: string) {
+      if (!frame || n >= 512 || !text || height < 1 || advance <= 0 || !metrics) return false;
       let node = nodes[n++];
       if (!node) {
         node = document.createElement('span');
         nodes.push(node); el.append(node);
       }
-      const css = `left:${x}px;top:${y}px;font-size:${size}px;color:${color}`;
-      if (node.dataset.layout !== css) { node.style.cssText = css; node.dataset.layout = css; }
-      if (node.textContent !== text) node.textContent = text;
+      // Xash places the next character using its bitmap font's advance. Keep
+      // the browser glyph inside that cell, including a small interletter gap.
+      const size = height * 0.82;
+      const key = `${height}/${advance}/${text}`;
+      if (node.dataset.metrics !== key) {
+        metrics.font = `${weight} ${size}px ${family}`;
+        const tracking = size * 0.018;
+        const width = metrics.measureText(text).width + tracking * text.length;
+        const room = Math.max(advance * 0.8, advance - height * 0.055);
+        const scale = width > room ? room / width : 1;
+        node.style.fontSize = `${size}px`;
+        node.style.transform = `scaleX(${scale})`;
+        node.textContent = text;
+        node.dataset.metrics = key;
+      }
+      const top = y + (height - size) / 2;
+      const layout = `${x}/${top}/${color}`;
+      if (node.dataset.layout !== layout) {
+        node.style.left = `${x}px`;
+        node.style.top = `${top}px`;
+        node.style.color = color;
+        node.dataset.layout = layout;
+      }
       if (node.hidden) node.hidden = false;
       return true;
     }
@@ -103,7 +127,7 @@ export function createHudTextLayer(list: string, settings: () => CrosshairSettin
         const d = mem(), left = d.getInt32(rect, true), right = d.getInt32(rect + 4, true);
         const top = d.getInt32(rect + 8, true), bottom = d.getInt32(rect + 12, true);
         const digit = current.get([left, right, top, bottom].join(','));
-        if (digit && draw(digit, x, y, bottom - top, spriteColor)) return 0;
+        if (digit && draw(digit, x, y, bottom - top, right - left, spriteColor)) return 0;
       }
       return original(index, x, y, rect);
     });
@@ -121,13 +145,13 @@ export function createHudTextLayer(list: string, settings: () => CrosshairSettin
         const ptr = rt.stackAlloc(8);
         measure(str, ptr, ptr + 4);
         const d = mem(), advance = d.getInt32(ptr, true);
-        if (draw(text, x, y, d.getInt32(ptr + 4, true) || line, textColor)) return x + advance;
+        if (draw(text, x, y, d.getInt32(ptr + 4, true) || line, advance, textColor)) return x + advance;
       } finally { rt.stackRestore(save); }
       return original(x, y, str);
     });
     hook(26, 'iiiiiii', original => (x, y, ch, r, g, b) => {
       if (frame && ch >= 32 && ch < 127 && glyphWidths[ch] > 0 &&
-          draw(String.fromCharCode(ch), x, y, line, `rgb(${r},${g},${b})`)) return glyphWidths[ch];
+          draw(String.fromCharCode(ch), x, y, line, glyphWidths[ch], `rgb(${r},${g},${b})`)) return glyphWidths[ch];
       return original(x, y, ch, r, g, b);
     });
     rt.replaceFunction(redrawIndex, (time, intermission) => {

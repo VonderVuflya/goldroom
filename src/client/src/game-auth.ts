@@ -1,4 +1,6 @@
 import type { PlayerProfile } from './player';
+import { readLiveRoom } from './assets.ts';
+import type { RoundRoom } from './match-room-state.ts';
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
@@ -18,7 +20,7 @@ export function gameAuth(location: URL, code: string | null) {
       mode: 'same-origin',
       cache: 'no-store',
       redirect: 'error',
-      signal: AbortSignal.timeout(action === 'role' ? 1500 : 6000),
+      signal: AbortSignal.timeout(6000),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
@@ -54,9 +56,10 @@ export function gameAuth(location: URL, code: string | null) {
         throw new Error('Invalid game connection response.');
       return { ticket, roleToken };
     },
-    async role(roleToken: string): Promise<boolean> {
-      const response = await request('role', { token: roleToken });
-      return response?.gameAdmin === true;
+    async roundState(roleToken: string, round: number): Promise<RoundRoom | null> {
+      const response = await request('round-state', { token: roleToken, round });
+      const state = readLiveRoom(response);
+      return state && { ...state, gameAdmin: response?.gameAdmin === true };
     },
   };
 }

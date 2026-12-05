@@ -3,7 +3,7 @@
 
 import argparse
 from datetime import datetime, timezone
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import fcntl
 import hashlib
 import http.client
@@ -71,6 +71,8 @@ class Desired:
     plugins: tuple
     uploads: frozenset
     mods_restart_at: object
+    map_change_at: object
+    voice_enabled: bool
 
     @classmethod
     def parse(cls, raw):
@@ -117,15 +119,22 @@ class Desired:
         restart = raw.get("modsRestartAt")
         if restart is not None and (not isinstance(restart, str) or not re.fullmatch(r"[a-f0-9-]{36}", restart)):
             raise ValueError("invalid modsRestartAt")
+        map_change = raw.get("mapChangeAt")
+        if map_change is not None and (not isinstance(map_change, str) or not re.fullmatch(r"[a-f0-9-]{36}", map_change)):
+            raise ValueError("invalid mapChangeAt")
+        voice_enabled = raw.get("voiceEnabled", False)
+        if type(voice_enabled) is not bool:
+            raise ValueError("invalid voiceEnabled")
         plugins, uploads = desired_plugins(raw, mode)
         # Dedicated Xash raises legacy limits of two or three to four.
         return cls(running, map_name, mode, port, max(4, max_players), auto_bots, bot_difficulty, settings, password, wake_at,
-                   plugins, uploads, restart)
+                   plugins, uploads, restart, map_change, voice_enabled)
 
     def round_intent(self):
         return dict(maxPlayers=self.max_players, autoBots=self.auto_bots,
                     difficulty=BOT_DIFFICULTIES.index(self.bot_difficulty),
                     password=self.password if self.settings["private"] else "",
+                    voiceEnabled=self.voice_enabled,
                     **{key: self.settings[key] for key in CVARS})
 
     def offline_state(self):
@@ -324,6 +333,8 @@ class Room:
         self.state = None
         self.pending = None
         self.configured_plugins = ()
+        self.applied_map_change_at = None
+        self.round_commands = []
         self.stdout = bytearray()
         self.fifo_buffer = bytearray()
         self.discard_command = False
@@ -341,6 +352,8 @@ class Room:
         self.secrets = set()
         self.auth_key = None
         self.bindings = {}
+        self.auth_round = 0
+        self.reconciled_round = 0
         self.auth_dirty = False
         self.next_auth_check = 0
         self.idle_path = path / ".runtime-idle.json"
@@ -415,6 +428,9 @@ class Room:
                 self.fifo_buffer.extend(fragment)
 
     def handle_command(self, raw):
+        if raw.startswith(b"next_round "):
+            self.queue_round_command(raw)
+            return
         try:
             line = command(raw)
         except ValueError:
@@ -436,6 +452,53 @@ class Room:
         if line.startswith("kick "):
             line = f"cs16_{line}"
         self.send(line)
+
+    def queue_round_command(self, raw):
+        try:
+            _, instance, map_name, requested = raw.decode("ascii").split(" ", 3)
+            line = command(requested.encode("ascii"))
+        except ValueError:
+            self.log("[runtime] rejected unsupported round command")
+            return
+        if not (self.process and not self.quit_reason and self.state and self.state["online"] and
+                instance == self.instance_id and map_name == self.state["map"]):
+            return
+        if len(self.round_commands) >= 64:
+            self.log("[runtime] round command queue is full")
+            return
+        if line.startswith("yb add"):
+            self.round_commands.append((map_name, line))
+        elif line.startswith(("kick #", "cs16_bot_kick #")) and (map_name, line) not in self.round_commands:
+            self.round_commands.append((map_name, line))
+        self.publish(dict(self.state, pendingActions=self.pending_actions()))
+
+    def pending_actions(self):
+        return [dict(action="bots") if line.startswith("yb add") else
+                dict(action="botkick" if line.startswith("cs16_bot_kick") else "kick",
+                     id=int(line.rsplit("#", 1)[1]))
+                for map_name, line in self.round_commands if map_name == self.state["map"]]
+
+    def apply_round_commands(self, desired):
+        if not self.round_commands:
+            return
+        population = len(self.state["players"])
+        bots = self.state.get("bots", {})
+        for map_name, line in self.round_commands:
+            if map_name != self.state["map"]:
+                continue
+            if line.startswith("yb add"):
+                if (not desired.auto_bots and bots.get("auto") is False and bots.get("status") == "ready" and
+                        population < min(self.state["maxPlayers"], desired.max_players)):
+                    self.send(line)
+                    population += 1
+                continue
+            userid = int(line.rsplit("#", 1)[1])
+            is_bot = line.startswith("cs16_bot_kick")
+            if any(player["id"] == userid and player["bot"] == is_bot for player in self.state["players"]):
+                self.send(line if is_bot else f"cs16_{line}")
+                population -= 1
+        self.round_commands.clear()
+        self.publish(dict(self.state, pendingActions=[]))
 
     def send(self, line):
         if len(self.output_queue) + len(line) > 16384:
@@ -461,7 +524,8 @@ class Room:
             self.selector.unregister(fd)
 
     def sync_connections(self, connections):
-        body = json.dumps(dict(room=self.path.name, instance=self.instance_id, connections=connections))
+        body = json.dumps(dict(room=self.path.name, instance=self.instance_id, round=self.auth_round,
+                               connections=connections))
         conn = http.client.HTTPConnection("localhost", timeout=0.25)
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
@@ -487,6 +551,13 @@ class Room:
         if fields == ["reset"]:
             self.bindings.clear()
             self.auth_dirty = True
+            return
+        if len(fields) == 2 and fields[0] == "boundary" and re.fullmatch(r"[1-9][0-9]{0,9}", fields[1]):
+            sequence = int(fields[1])
+            if self.auth_round < sequence <= 2147483647:
+                self.auth_round = sequence
+                self.auth_dirty = True
+                self.next_auth_check = 0
             return
         if len(fields) not in (3, 4, 5):
             return
@@ -534,7 +605,10 @@ class Room:
                 binding["roleDigest"] = private
             binding.pop("ticketDigest", None)
             if allowed or binding.get("applied") != dict(revision=revision, gameAdmin=False):
-                self.send(f"cs16_player_auth {self.auth_key} {userid} {nonce} {revision} {int(allowed)}")
+                lease = result.get("leaseRevision")
+                if not isinstance(lease, str) or not AUTH_REVISION.fullmatch(lease):
+                    lease = "-"
+                self.send(f"cs16_player_auth {self.auth_key} {userid} {nonce} {revision} {int(allowed)} {lease}")
 
     def read_engine(self):
         data = os.read(self.process.stdout.fileno(), 65536)
@@ -639,8 +713,17 @@ class Room:
         new_match = not self.match_id or new_map_or_mode
         if new_match:
             self.finish_match("map_change")
+        if new_map_or_mode:
+            self.round_commands.clear()
         state = dict(online=True, map=map_name, mode=mode, maxPlayers=slots, settings=settings,
-                     players=new_roster, instanceId=self.instance_id)
+                     players=new_roster, instanceId=self.instance_id, pendingActions=self.pending_actions())
+        if map_name == self.launched.map:
+            self.applied_map_change_at = self.launched.map_change_at
+        state["appliedMapChangeAt"] = self.applied_map_change_at
+        if type(payload.get("waitingForOpponents")) is bool:
+            state["waitingForOpponents"] = payload["waitingForOpponents"]
+        if type(payload.get("voiceEnabled")) is bool:
+            state["voiceEnabled"] = payload["voiceEnabled"]
         if "accessDigest" in payload:
             state["accessPassword"] = self.applied_password(payload["accessDigest"])
         bots = payload.get("bots")
@@ -722,6 +805,7 @@ class Room:
         os.set_blocking(self.process.stdin.fileno(), False)
         self.selector.register(self.process.stdout.fileno(), selectors.EVENT_READ, self.read_engine)
         self.launched = desired
+        self.applied_map_change_at = None
         self.last_active = self.last_state = now
 
     def request_stop(self, reason, now):
@@ -749,10 +833,13 @@ class Room:
             self.log(f"[runtime] room stopped ({reason}, exit {self.process.returncode})")
         self.process = self.launched = self.pending = self.quit_reason = None
         self.bindings.clear()
+        self.auth_round = 0
+        self.reconciled_round = 0
         self.auth_dirty = False
         self.next_auth_check = 0
         self.stdout.clear()
         self.output_queue.clear()
+        self.round_commands.clear()
         self.cleanup_work()
         if self.path.is_dir():
             self.publish(self.desired.offline_state())
@@ -797,18 +884,19 @@ class Room:
                 self.request_stop("requested", now)
             elif desired.mods_restart_at != self.launched.mods_restart_at:
                 self.request_stop("mods_restart", now)
-            elif (desired.port, desired.mode) != (self.launched.port, self.launched.mode):
+            elif desired.port != self.launched.port:
                 self.request_stop("configuration_change", now)
             elif now - self.last_state > self.config.start_timeout:
                 self.request_stop("telemetry_timeout", now)
-            elif desired.wake_at != self.launched.wake_at:
-                self.apply_intent(desired, now)
-            elif self.config.idle and now - self.last_active >= self.config.idle and self.state["online"]:
+            elif (desired.wake_at == self.launched.wake_at and self.config.idle and
+                    now - self.last_active >= self.config.idle and self.state["online"]):
                 self.idle = {"wakeAt": desired.wake_at}
                 atomic_json(self.idle_path, self.idle)
                 self.request_stop("idle", now)
             else:
-                self.apply_intent(desired, now)
+                can_change = self.reconciled_round != self.auth_round or self.state.get("waitingForOpponents") is True
+                self.apply_intent(desired, now, can_change)
+                self.reconciled_round = self.auth_round
             return
         self.publish(desired.offline_state())
         if want_run and now >= self.restart_at:
@@ -824,7 +912,7 @@ class Room:
                 self.cleanup_work()
                 self.defer_restart(now)
 
-    def apply_intent(self, desired, now):
+    def apply_intent(self, desired, now, can_change):
         if desired.wake_at != self.launched.wake_at:
             self.last_active = now
         round_intent = desired.round_intent()
@@ -832,12 +920,32 @@ class Room:
             if desired.password:
                 self.secrets.add(desired.password)
             atomic_json(self.work / "round.json", round_intent, mode=0o644)
-        if desired.map != self.launched.map:
-            if (self.path / "maps" / f"{desired.map}.bsp").is_file():
-                self.request_stop("map_install", now)
+        if can_change:
+            if (desired.mode, desired.plugins, desired.uploads) != (
+                self.launched.mode, self.launched.plugins, self.launched.uploads
+            ):
+                self.request_stop("configuration_change", now)
                 return
-            self.send(f"changelevel {desired.map}")
-        self.launched = desired
+            map_requested = (desired.map, desired.map_change_at) != (self.launched.map, self.launched.map_change_at)
+            if map_requested and self.state.get("map") != desired.map:
+                if (self.path / "maps" / f"{desired.map}.bsp").is_file() and not (
+                    self.work / "maps" / f"{desired.map}.bsp"
+                ).is_file():
+                    self.request_stop("map_install", now)
+                    return
+                self.send(f"changelevel {desired.map}")
+                self.round_commands.clear()
+                self.publish(dict(self.state, pendingActions=[]))
+            else:
+                self.apply_round_commands(desired)
+            self.launched = desired
+        else:
+            # The game reads these settings itself at RestartRound. Keep the
+            # launched map and plugin set until their transition is requested.
+            self.launched = replace(self.launched, wake_at=desired.wake_at, settings=desired.settings,
+                                    password=desired.password, max_players=desired.max_players,
+                                    auto_bots=desired.auto_bots, bot_difficulty=desired.bot_difficulty,
+                                    voice_enabled=desired.voice_enabled)
 
     def close(self):
         if self.process:

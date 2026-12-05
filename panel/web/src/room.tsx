@@ -146,8 +146,11 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
   const slotsPending = state.online && state.maxPlayers !== state.desiredMaxPlayers
   const autoPending = state.bots.auto !== null && state.bots.desiredAuto !== state.bots.auto
   const difficultyPending = state.bots.difficulty !== null && state.bots.difficulty !== state.bots.desiredDifficulty
+  const pendingBots = state.pendingActions.filter(action => action.action === "bots").length
+  const kickPending = (player: Player) => state.pendingActions.some(action =>
+    action.action === (player.bot ? "botkick" : "kick") && action.id === player.id)
   const canAddBot = !busy && state.bots.status === "ready" && !slotsPending && !autoPending &&
-    state.bots.auto === false && players.length < state.maxPlayers
+    state.bots.auto === false && players.length + pendingBots < state.maxPlayers
   const inviteUrl = invite ? new URL(invite, location.origin).href : ""
   const listedMap = view.content?.map
   const preparingMap = listedMap && ["preparing", "incomplete"].includes(listedMap.status) ? listedMap.id : null
@@ -183,23 +186,24 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
   }
 
   function setVoiceEnabled(enabled: boolean) {
-    void mutate<{ enabled: boolean }>("voice", enabled ? "Голосовой чат включён" : "Голосовой чат выключен", { enabled }, result => {
-      setView(current => current && { ...current, state: { ...current.state, voiceEnabled: result.enabled } })
+    void mutate<{ enabled: boolean; pending: boolean }>("voice", "Настройка голосового чата сохранена", { enabled }, result => {
+      setView(current => current && { ...current, state: { ...current.state,
+        desiredVoiceEnabled: result.enabled, voicePending: result.pending } })
     }, "PUT")
   }
 
   function togglePlayerVoice(player: Player) {
-    const { connectionId, voiceMuted } = player
+    const { connectionId, voiceMuted, voiceMutePending } = player
     const { instanceId } = state
     if (!connectionId || !instanceId || voiceMuted === undefined) return
-    const muted = !voiceMuted
-    void mutate<{ muted: boolean }>("voicemute", muted ? "Микрофон игрока выключен" : "Игрок снова может говорить", {
+    const muted = voiceMutePending ? voiceMuted : !voiceMuted
+    void mutate<{ muted: boolean; pending: boolean }>("voicemute", "Настройка микрофона сохранена", {
       connectionId, instanceId, muted,
     }, result => {
       setView(current => {
         if (!current || current.state.instanceId !== instanceId) return current
         const players = current.state.players.map(entry => entry.connectionId === connectionId
-          ? { ...entry, voiceMuted: result.muted }
+          ? { ...entry, voiceMuted: result.pending ? entry.voiceMuted : result.muted, voiceMutePending: result.pending }
           : entry)
         return { ...current, state: { ...current.state, players } }
       })
@@ -224,11 +228,12 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
         ? <img className="map-art" src={artwork} alt={`Карта ${map}`} onError={() => setArtError(artwork)} />
         : <div className="map-art map-empty"><MapIcon size={28} /><span>Нет изображения карты</span></div>}
       <div className="stack map-controls">
-        <Field label="Текущая карта">
-          <NativeSelect value={map} disabled={!canManage || !!busy} onChange={event => void mutate("map", "Смена карты запрошена", { map: event.target.value })}>
+        <Field label={canManage ? "Выбор карты" : "Текущая карта"}>
+          <NativeSelect value={canManage ? state.nextMap ?? map : map} disabled={!canManage || !!busy} onChange={event => void mutate("map", "Выбор карты сохранён", { map: event.target.value })}>
             {availableMaps.map(name => <option key={name}>{name}</option>)}
           </NativeSelect>
         </Field>
+        {canManage && state.nextMap && <p className="muted" role="status">Карта {state.nextMap} загрузится после текущего раунда или во время ожидания соперников.</p>}
       </div>
       <section className="section">
         <h2>Настройки матча</h2>
@@ -254,9 +259,12 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
       <section className="section stack">
         <h2>Подключённые игроки</h2>
         {canManageGameRoles ? <div className="toggle">
-          <Checkbox id="room-voice" checked={state.voiceEnabled} disabled={!!busy} onCheckedChange={value => setVoiceEnabled(value === true)} />
+          <Checkbox id="room-voice" checked={state.desiredVoiceEnabled} disabled={!!busy} onCheckedChange={value => setVoiceEnabled(value === true)} />
           <label htmlFor="room-voice">Голосовой чат комнаты</label>
         </div> : <p className="muted">Голосовой чат {state.voiceEnabled ? "включён" : "выключен"}</p>}
+        {canManageGameRoles && state.voicePending && <p className="muted" role="status">
+          Голосовой чат пока {state.voiceEnabled ? "включён" : "выключен"}. Изменение применится в следующем раунде или во время ожидания соперников.
+        </p>}
         <h3>Люди ({humans.length})</h3>
         {humans.length ? (
           <div className="table-scroll"><table>
@@ -270,14 +278,17 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
                   <GameAdminButton player={player} roomId={room.id} />{" "}
                   {state.online && state.instanceId && player.connectionId && player.voiceMuted !== undefined && <>
                     <Button type="button" variant="outline" size="small" disabled={!!busy}
-                      aria-label={`${player.voiceMuted ? "Разрешить говорить" : "Запретить говорить"} — ${player.name}`}
+                      aria-label={`${player.voiceMutePending ? "Отменить изменение микрофона" : player.voiceMuted ? "Разрешить говорить" : "Запретить говорить"} — ${player.name}`}
                       onClick={() => togglePlayerVoice(player)}>
-                      {player.voiceMuted ? "Разрешить говорить" : "Запретить говорить"}
+                      {player.voiceMutePending ? "Отменить изменение" : player.voiceMuted ? "Разрешить говорить" : "Запретить говорить"}
                     </Button>{" "}
+                    {player.voiceMutePending && <span className="muted">Микрофон изменится в следующем раунде</span>}{" "}
                   </>}
-                  {canManage && <Button variant="outline" size="small" disabled={!!busy} aria-label={`Исключить ${player.name}`} onClick={() => {
-                    if (window.confirm(`Исключить игрока ${player.name}?`)) void mutate("kick", "Запрос на исключение игрока отправлен", { id: player.id })
-                  }}>Исключить</Button>}
+                  {canManage && <Button variant="outline" size="small" disabled={!!busy || !state.instanceId || kickPending(player)}
+                    aria-label={`Исключить ${player.name}`} onClick={() => {
+                      if (window.confirm(`Исключить игрока ${player.name} в начале следующего раунда?`))
+                        void mutate("kick", "Исключение игрока запланировано", { id: player.id, instanceId: state.instanceId, map })
+                    }}>{kickPending(player) ? "Ожидает исключения" : "Исключить"}</Button>}
                 </td>}
               </tr>
             ))}</tbody>
@@ -290,9 +301,10 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
             <td>{bot.name}</td>
             <td><span className={bot.team === "CT" ? "team-ct" : bot.team === "T" ? "team-t" : ""}>{bot.team}</span></td>
             {canManage && <td className="row-action">
-              <Button variant="outline" size="small" disabled={!!busy || !state.instanceId} aria-label={`Исключить бота ${bot.name}`} onClick={() => {
-                if (window.confirm(`Исключить бота ${bot.name}?`)) void mutate("botkick", "Запрос на исключение бота отправлен", { id: bot.id, instanceId: state.instanceId })
-              }}>Исключить</Button>
+              <Button variant="outline" size="small" disabled={!!busy || !state.instanceId || kickPending(bot)} aria-label={`Исключить бота ${bot.name}`} onClick={() => {
+                if (window.confirm(`Исключить бота ${bot.name} в начале следующего раунда?`))
+                  void mutate("botkick", "Исключение бота запланировано", { id: bot.id, instanceId: state.instanceId, map })
+              }}>{kickPending(bot) ? "Ожидает исключения" : "Исключить"}</Button>
             </td>}
           </tr>)}</tbody>
         </table></div> : <p className="muted">Ботов в комнате нет</p>}
@@ -323,8 +335,11 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
             <Field label="Команда бота"><NativeSelect value={botTeam} disabled={!canAddBot} onChange={event => setBotTeam(event.target.value)}>
               <option value="CT">CT</option><option value="T">T</option><option value="auto">Автовыбор</option>
             </NativeSelect></Field>
-            <Button variant="outline" disabled={!canAddBot} onClick={() => void mutate("bots", "Запрос на добавление бота отправлен", { team: botTeam })}>Добавить бота</Button>
+            <Button variant="outline" disabled={!canAddBot} onClick={() => void mutate("bots", "Добавление бота запланировано", {
+              team: botTeam, instanceId: state.instanceId, map,
+            })}>Добавить бота</Button>
           </div>}
+          {pendingBots > 0 && <p className="muted" role="status">Ботов к добавлению в следующем раунде: {pendingBots}</p>}
         </>}
       </section>
       {canManage && <section className="section">
@@ -338,7 +353,7 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
           {canManage && <>
             <Button disabled={!!busy || state.online} variant="outline" onClick={() => void mutate("start", "Запуск запрошен")}><Play size={16} /> Запустить</Button>
             <Button disabled={!!busy || !state.online} variant="outline" onClick={() => void mutate("stop", "Остановка запрошена")}><Square size={16} /> Остановить</Button>
-            <Button disabled={!!busy || !state.online} variant="outline" onClick={() => void mutate("restart", "Раунд перезапущен")}><RotateCcw size={16} /> Перезапустить раунд</Button>
+            <Button disabled={!!busy || !state.online} variant="outline" onClick={() => void mutate("restart", "Запрошен перезапуск раунда")}><RotateCcw size={16} /> Перезапустить раунд</Button>
             <Button disabled={!!busy} variant="outline" onClick={() => void mutate<{ url: string }>("invite", "Приглашение создано", undefined, result => setInvite(result.url))}><Link2 size={16} /> Создать приглашение</Button>
           </>}
         </div>
@@ -353,7 +368,7 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
           </form>
           {view.content && <RoomMapCatalog entry={view.content.map} current={map} busy={!!busy}
             onInstall={name => void mutate("mapinstall", "Карта скачана", { map: name })}
-            onSelect={name => void mutate("map", "Смена карты запрошена", { map: name })} />}
+            onSelect={name => void mutate("map", "Выбор карты сохранён", { map: name })} />}
         </>}
         {!canManage && !playUrl && <p className="muted">Ссылка для игры пока недоступна.</p>}
       </section>

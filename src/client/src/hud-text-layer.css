@@ -1,2 +1,18 @@
-#goldroom-game-labels { position:fixed; z-index:2; transform-origin:0 0; pointer-events:none; overflow:hidden; }
-#goldroom-game-labels span { position:absolute; white-space:pre; line-height:1; font-family:system-ui,sans-serif; font-weight:700; font-variant-numeric:tabular-nums; text-shadow:0 1px 3px #000; }
+#goldroom-game-labels {
+  position: fixed;
+  z-index: 2;
+  overflow: hidden;
+  transform-origin: 0 0;
+  pointer-events: none;
+  font-family: system-ui, sans-serif;
+  font-weight: 550;
+}
+
+#goldroom-game-labels span {
+  position: absolute;
+  white-space: pre;
+  line-height: 1;
+  letter-spacing: .018em;
+  transform-origin: left center;
+  text-shadow: 0 1px 1px #000b;
+}

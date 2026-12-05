@@ -5,6 +5,8 @@
 #include <hamsandwich>
 #include <json>
 
+native cs16_apply_game_roles(sequence);
+
 new const MODE_NAMES[][] = { "classic", "deathmatch", "gungame", "zombie" };
 enum { CLASSIC, DEATHMATCH, GUNGAME, ZOMBIE };
 new const WEAPONS[][] = {
@@ -20,7 +22,11 @@ const ZOMBIE_TASK = 201;
 
 new g_mode, g_slots, g_limit, g_limit_cvar;
 new Float:g_last_round_apply = -1.0;
+new g_round_sequence;
+new bool:g_round_ended, bool:g_round_started;
+new bool:g_round_has_opponents;
 new g_money, g_freeze, g_gravity, g_friendly, g_password;
+new bool:g_voice_enabled;
 new g_bot_auto, g_bot_quota, g_bot_difficulty, g_held_slots;
 new bool:g_graph_available, bool:g_bot_kick_pending[33];
 new Float:g_bomb_deadline;
@@ -39,6 +45,7 @@ public plugin_init() {
     g_limit = g_slots;
     g_limit_cvar = register_cvar("cs16_player_limit", "0", FCVAR_PROTECTED);
     g_bot_auto = register_cvar("cs16_auto_bots", "0", FCVAR_PROTECTED);
+    g_round_sequence = register_cvar("cs16_round_sequence", "0", FCVAR_PROTECTED | FCVAR_SPONLY);
     register_cvar("cs16_bot_displace", "1", FCVAR_PROTECTED);
 
     register_event("DeathMsg", "on_kill", "a");
@@ -96,6 +103,10 @@ public on_round_cvar(const name[]) {
         new Float:now = get_gametime();
         if (now != g_last_round_apply) {
             g_last_round_apply = now;
+            // A manual restart can skip the Round_End log event.
+            if (!g_round_ended) apply_game_role_boundary(g_round_started);
+            g_round_ended = g_round_started = false;
+            g_round_has_opponents = has_opponents();
             apply_round_settings();
         }
     }
@@ -111,6 +122,7 @@ stock apply_round_settings() {
     set_pcvar_num(g_freeze, json_object_get_number(intent, "freezeTime"));
     set_pcvar_num(g_gravity, json_object_get_number(intent, "gravity"));
     set_pcvar_num(g_friendly, json_object_get_bool(intent, "friendlyFire"));
+    g_voice_enabled = json_object_get_bool(intent, "voiceEnabled");
     new password[65], previous[65];
     json_object_get_string(intent, "password", password, charsmax(password));
     get_pcvar_string(g_password, previous, charsmax(previous));
@@ -235,20 +247,37 @@ stock bool:access_digest(const password[], digest[], length) {
     return true;
 }
 
-// Goldroom clients opt in to a clock synchronized to this server's game time.
-stock send_bomb_clock(seconds) {
-    new value[12], enabled[3];
-    num_to_str(seconds, value, charsmax(value));
+// Goldroom clients opt in to private reliable HUD messages.
+stock send_goldroom_value(const format[], const value[]) {
+    new enabled[3], message = get_user_msgid("TextMsg");
+    if (!message) return;
     for (new id = 1; id <= g_slots; id++) {
         if (!is_user_connected(id) || room_bot(id) || is_user_hltv(id)) continue;
         get_user_info(id, "_grhud", enabled, charsmax(enabled));
         if (!equal(enabled, "1")) continue;
-        message_begin(MSG_ONE, get_user_msgid("TextMsg"), _, id);
+        message_begin(MSG_ONE, message, _, id);
         write_byte(1);
-        write_string("#Goldroom_BombClock");
+        write_string(format);
         write_string(value);
         message_end();
     }
+}
+
+stock send_bomb_clock(seconds) {
+    new value[12];
+    num_to_str(seconds, value, charsmax(value));
+    send_goldroom_value("#Goldroom_BombClock", value);
+}
+
+stock apply_game_role_boundary(bool:notify) {
+    // Keep the sequence distinct across maps within the same engine instance.
+    new value[12];
+    get_pcvar_string(g_round_sequence, value, charsmax(value));
+    new sequence = str_to_num(value) + 1;
+    num_to_str(sequence, value, charsmax(value));
+    set_pcvar_string(g_round_sequence, value);
+    cs16_apply_game_roles(sequence);
+    if (notify) send_goldroom_value("#Goldroom_RoundEnd", value);
 }
 
 public on_plant() {
@@ -269,7 +298,8 @@ public publish_state() {
     }
     // A room waiting for opponents may never end its warm-up. In particular,
     // enabling autofill must be able to supply the missing team.
-    if (!has_opponents()) {
+    new bool:waiting = !g_round_has_opponents && !has_opponents();
+    if (waiting) {
         apply_round_settings();
     }
     new map[48], password[65], digest[65];
@@ -278,6 +308,8 @@ public publish_state() {
     new JSON:snapshot = json_init_object();
     json_object_set_string(snapshot, "map", map);
     json_object_set_string(snapshot, "mode", MODE_NAMES[g_mode]);
+    json_object_set_bool(snapshot, "waitingForOpponents", waiting);
+    json_object_set_bool(snapshot, "voiceEnabled", g_voice_enabled);
     json_object_set_number(snapshot, "maxPlayers", g_limit);
     update_quota();
     new JSON:bots = json_init_object();
@@ -373,6 +405,7 @@ public on_ct_win() { copy(g_winner, charsmax(g_winner), "CT"); }
 public on_t_win() { copy(g_winner, charsmax(g_winner), "T"); }
 
 public on_round_start() {
+    g_round_started = true;
     stop_bomb_clock();
     g_winner[0] = 0;
     send_json("CS16_EVENT", new_event("round_start"));
@@ -384,7 +417,10 @@ public on_round_start() {
 }
 
 public on_round_end() {
+    if (g_round_ended) return;
+    g_round_ended = true;
     stop_bomb_clock();
+    apply_game_role_boundary(true);
     new JSON:event = new_event("round_end");
     if (g_winner[0]) {
         json_object_set_string(event, "winner", g_winner);

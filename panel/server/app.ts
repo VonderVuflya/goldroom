@@ -38,11 +38,12 @@ import {
   account, accounts, accountSession, activate, newLaunch, sha, token, tokenPattern, validGameSession,
 } from './accounts';
 import {
-  changeGameRole, clientGameAdmin, gameRoleStatus, listenForGameAuth, newConnectionTicket, roleRevisionPattern,
+  changeGameRole, clientGameAdmin, gameAdminAtRound, gameRoleStatus, isGameRound, listenForGameAuth,
+  newConnectionTicket, roleRevisionPattern,
   voiceIdentity, voicePermission,
 } from './game-connections';
 import {
-  closeVoiceRoom, reconcileVoiceRoom, updateRoomVoice, updateVoiceMute, voiceProtocol, voiceWebSocket,
+  closeVoiceRoom, queueVoiceMute, reconcileVoiceRoom, voiceMutePending, voiceProtocol, voiceWebSocket,
   type VoiceSocketData,
 } from './voice';
 
@@ -221,10 +222,16 @@ function snapshot(id: string, d: any, s = roomState(id)) {
   const desiredSettings = { ...defaults, ...d.settings, password: undefined };
   const access = roomAccess(d, s);
   const settings = { ...desiredSettings, ...(online ? s.settings : undefined), private: access.private, password: undefined };
+  const voiceEnabled = (online ? s.voiceEnabled : d.voiceEnabled) === true;
+  const desiredVoiceEnabled = d.voiceEnabled === true;
   return {
     online,
     instanceId: typeof s.instanceId === 'string' ? s.instanceId : null,
-    voiceEnabled: d.voiceEnabled === true,
+    voiceEnabled,
+    desiredVoiceEnabled,
+    voicePending: online && voiceEnabled !== desiredVoiceEnabled,
+    nextMap: online && d.map !== s.map && d.mapChangeAt !== undefined && d.mapChangeAt !== s.appliedMapChangeAt ? d.map : null,
+    pendingActions: online && Array.isArray(s.pendingActions) ? s.pendingActions : [],
     map: s.map || d.map,
     mode: modeName(s.mode) || modeName(d.mode),
     maxPlayers: online ? s.maxPlayers || desiredMaxPlayers : desiredMaxPlayers,
@@ -243,6 +250,9 @@ function snapshot(id: string, d: any, s = roomState(id)) {
     matchSettingsPending: online && (matchSettings.some((key) => settings[key] !== desiredSettings[key]) ||
       access.private !== desiredSettings.private || access.password !== (desiredSettings.private ? d.password : '')),
   };
+}
+function publicRoomState({ online, map, mode, instanceId }: ReturnType<typeof snapshot>) {
+  return { online, map, mode, instanceId };
 }
 const readCookie = (req: Request, name: string) =>
   req.headers
@@ -443,7 +453,7 @@ const server = Bun.serve<VoiceSocketData>({
         if (!room) return fail(404, 'Комната не найдена.');
         return json({ port: room.port }, 200, { 'Cache-Control': 'no-store' });
       }
-      const game = /^\/public\/game\/(\d{4,5})\/(activate|ticket|role|voice)$/.exec(path);
+      const game = /^\/public\/game\/(\d{4,5})\/(activate|ticket|role|round-state|voice)$/.exec(path);
       if (game) {
         if (method !== (game[2] === 'voice' ? 'GET' : 'POST')) fail(405, 'Метод недоступен.');
         if (req.headers.get('origin') !== gameOrigin)
@@ -479,6 +489,21 @@ const server = Bun.serve<VoiceSocketData>({
             data: { room: room.id, ...identity },
           })) return;
           return fail(400, 'Требуется подключение WebSocket.');
+        }
+        if (game[2] === 'round-state') {
+          const { token: secret, round } = await body(req);
+          if (typeof secret !== 'string' || !tokenPattern.test(secret) || !isGameRound(round))
+            return fail(400, 'Некорректный токен подключения или номер раунда.');
+          const before = snapshot(room.id, desired(room.id));
+          const admin = before.online && before.instanceId
+            ? await gameAdminAtRound(room.id, before.instanceId, secret, round) : false;
+          const state = snapshot(room.id, desired(room.id));
+          if (!indexed(Number(game[1]), state.map))
+            return json({ online: false, map: null }, 503, { 'Retry-After': '2' });
+          if (admin === undefined && state.online && state.instanceId === before.instanceId)
+            return fail(503, 'Сервер ещё подтверждает завершение раунда.');
+          const gameAdmin = admin === true && state.online && state.instanceId === before.instanceId;
+          return json({ ...publicRoomState(state), gameAdmin });
         }
         const state = snapshot(room.id, desired(room.id));
         if (!state.online || !state.instanceId) fail(503, 'Игровой сервер ещё запускается.');
@@ -545,12 +570,7 @@ const server = Bun.serve<VoiceSocketData>({
           return json({ online: false, map: null }, 503, {
             'Retry-After': '2',
           });
-        return json({
-          online: state.online,
-          map: state.map,
-          mode: state.mode,
-          instanceId: state.instanceId,
-        });
+        return json(publicRoomState(state));
       }
       if (get && path === '/public/play') {
         const r: any = db
@@ -656,8 +676,7 @@ const server = Bun.serve<VoiceSocketData>({
           if (action === 'voice') {
             if (typeof b.enabled !== 'boolean') return fail(400, 'Укажи новое состояние голосового чата.');
             saveDesired(id, { ...d, voiceEnabled: b.enabled });
-            updateRoomVoice(id, b.enabled);
-            return json({ enabled: b.enabled });
+            return json({ enabled: b.enabled, pending: snapshot(id, { ...d, voiceEnabled: b.enabled }).voicePending });
           }
           const { connectionId, instanceId, muted } = b;
           if (typeof connectionId !== 'string' || !tokenPattern.test(connectionId) ||
@@ -668,11 +687,7 @@ const server = Bun.serve<VoiceSocketData>({
           if (!d.running || !state.online || state.instanceId !== instanceId || !permission ||
               !state.players.some((player: any) => player.bot === false && player.connectionId === connectionId))
             return fail(409, 'Подключение игрока изменилось.');
-          if (permission.muted !== muted) {
-            permission.muted = muted;
-            updateVoiceMute(id, connectionId);
-          }
-          return json({ muted });
+          return json({ muted, pending: queueVoiceMute(id, instanceId, connectionId, muted, permission) });
         }
         if (action === 'gameadmin') {
           if (!r) return fail(404, 'Комната не найдена.');
@@ -719,11 +734,13 @@ const server = Bun.serve<VoiceSocketData>({
             room: roomInfo(r, s),
             state: {
               ...s,
+              pendingActions: r.ownerId === user.id ? s.pendingActions : [],
               players: s.players.map(({ connectionId, ...player }: any) => {
                 const role = s.online && s.instanceId && typeof connectionId === 'string'
                   ? gameRoleStatus(id, s.instanceId, connectionId) : null;
                 return (r.ownerId === user.id || user.owner) && role
-                  ? { ...player, connectionId, ...role }
+                  ? { ...player, connectionId, ...role,
+                      voiceMutePending: role.voiceMuted !== undefined && voiceMutePending(id, s.instanceId!, connectionId) }
                   : { ...player, gameAdmin: role?.gameAdmin ?? false };
               }),
             },
@@ -782,9 +799,7 @@ const server = Bun.serve<VoiceSocketData>({
         } else if (action === 'map') {
           if (!roomMaps(id).includes(b.map)) fail(400, 'Карта не установлена.');
           requireIndexedMap(id, r.port, b.map);
-          if (live.online && d.map === b.map && live.map !== b.map)
-            send(id, ['changelevel ' + b.map]);
-          saveDesired(id, { ...d, map: b.map });
+          saveDesired(id, { ...d, map: b.map, mapChangeAt: randomUUID() });
         } else if (action === 'settings') {
           const startMoney = integer(b.startMoney, 800, 16000),
             freezeTime = integer(b.freezeTime, 0, 60),
@@ -830,13 +845,15 @@ const server = Bun.serve<VoiceSocketData>({
           const isBot = action === 'botkick';
           if (
             !live.online ||
-            (isBot && (!live.instanceId || b.instanceId !== live.instanceId)) ||
+            !live.instanceId || b.instanceId !== live.instanceId ||
+            b.map !== live.map ||
             !Number.isSafeInteger(pid) ||
             pid <= 0 ||
             !live.players.some((p: any) => p.id === pid && (p.bot === true) === isBot)
           )
             fail(409, isBot ? 'Бот уже покинул сервер.' : 'Игрок уже покинул сервер.');
-          send(id, [(isBot ? 'bot_kick #' : 'kick #') + pid]);
+          send(id, [`next_round ${live.instanceId} ${live.map} ${isBot ? 'bot_kick' : 'kick'} #${pid}`]);
+          return json({ ok: true, pending: true }, 202);
         } else if (action === 'bots') {
           const team = String(b.team || 'auto').toLowerCase();
           if (!['ct', 't', 'auto'].includes(team))
@@ -848,7 +865,10 @@ const server = Bun.serve<VoiceSocketData>({
             fail(409, 'Дождись выключения автозаполнения перед ручным добавлением бота.');
           if (live.maxPlayers !== live.desiredMaxPlayers) fail(409, 'Комната меняет лимит игроков.');
           if (live.players.length >= live.maxPlayers) fail(409, 'В комнате нет свободных мест.');
-          send(id, [team === 'auto' ? 'bot_add' : 'bot_add ' + team]);
+          if (!live.instanceId || b.instanceId !== live.instanceId || b.map !== live.map)
+            fail(409, 'Комната или карта изменились.');
+          send(id, [`next_round ${live.instanceId} ${live.map} bot_add ${team}`]);
+          return json({ ok: true, pending: true }, 202);
         } else if (action === 'restart') send(id, ['sv_restart 1']);
         else fail(404, 'Действие не найдено.');
         return json({ ok: true });

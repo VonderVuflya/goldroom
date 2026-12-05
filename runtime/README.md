@@ -58,7 +58,7 @@ For a room at port 28000, the host TCP port forwards to the room's HTTP/WebSocke
 
 The supervisor assigns each engine connection a cryptographically random ID and sends live connections and AMXX acknowledgements to the panel over `.game-auth.sock`. Keep the shared room directory and socket private to the service UID. A browser exchanges a one-use engine ticket for a private live role signal tied to that connection. A room or platform owner can assign the AMXX flags for maps, kicks, slay, voting and access to the menu. A player with those flags can use `/admin`, `amxmodmenu` and `amx_restart`.
 
-Permissions and their revisions live in the panel process. The supervisor renews a grant on each authorization check, roughly twice a second. AMXX clears the flags and closes outstanding menus when a grant is revoked or its three-second lease expires. Reconnecting starts with ordinary rights. The current engine keeps reserved admin names until the room process stops, including across map changes.
+Permissions and their revisions live in the panel process. AMXX applies queued grants and revocations at round boundaries. The supervisor renews the currently confirmed grant over the private connection roughly twice a second. Each connected Goldroom browser receives a reliable boundary message and reads the combined room and role state once for that sequence. AMXX clears the flags and closes outstanding menus when a grant is revoked or its three-second lease expires. Reconnecting starts with ordinary rights. The current engine keeps reserved admin names until the room process stops, including across map changes.
 
 ### Files owned by the backend
 

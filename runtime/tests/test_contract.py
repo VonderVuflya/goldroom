@@ -1,10 +1,12 @@
 import os
 from pathlib import Path
+import selectors
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
 
-from supervisor import Desired, command, stage_maps, stage_plugins, wake_requested
+from supervisor import Desired, Room, atomic_json, command, stage_maps, stage_plugins, wake_requested
 
 
 class ContractTest(unittest.TestCase):
@@ -41,7 +43,8 @@ class ContractTest(unittest.TestCase):
         self.assertTrue(desired.auto_bots)
         self.assertEqual(desired.bot_difficulty, "easy")
         self.assertEqual(desired.round_intent(), dict(maxPlayers=10, autoBots=True, difficulty=1, password="",
-                                                     startMoney=800, freezeTime=6, gravity=800, friendlyFire=False))
+                                                     startMoney=800, freezeTime=6, gravity=800, friendlyFire=False,
+                                                     voiceEnabled=False))
         self.assertEqual(
             Desired.parse({**raw, "botDifficulty": "expert"}).bot_difficulty, "expert"
         )
@@ -100,6 +103,82 @@ class ContractTest(unittest.TestCase):
             self.assertEqual((new_instance / "plugins" / name).read_bytes(), b"fixture")
             self.assertTrue((source / name).exists())
             self.assertEqual((new_instance / "plugins.ini").read_text().splitlines(), list(staged))
+
+    def test_map_mode_and_plugins_wait_until_the_next_round_or_warmup(self):
+        raw = dict(running=True, map="de_dust2", mode="classic", port=28000)
+        cases = (
+            ({"map": "de_inferno"}, ["changelevel de_inferno"]),
+            ({"mode": "zombie"}, ["quit"]),
+            ({"mods": {"roundHud": True}}, ["quit"]),
+        )
+        for changes, expected in cases:
+            for warmup in (False, True):
+                with (self.subTest(changes=changes, warmup=warmup),
+                      tempfile.TemporaryDirectory() as root, selectors.DefaultSelector() as selector):
+                    path = Path(root)
+                    config = SimpleNamespace(idle=0, start_timeout=45, auth_socket=str(path / "missing.sock"))
+                    room = Room(path, "test", selector, config)
+                    sent = []
+                    room.send = sent.append
+                    room.work = path
+                    room.last_state = 1
+                    room.process = SimpleNamespace(poll=lambda: None)
+                    room.launched = Desired.parse(raw)
+                    room.state = dict(online=True, map="de_dust2", mode="classic", waitingForOpponents=False)
+                    room.match_id = "test-match"
+                    room.auth_key = "test-key"
+                    atomic_json(path / "desired.json", {**raw, **changes})
+                    try:
+                        room.reconcile(2, {28000})
+                        self.assertEqual(sent, [])
+                        if warmup:
+                            room.state["waitingForOpponents"] = True
+                            room.reconcile(3, {28000})
+                        else:
+                            room.engine_line("CS16_AUTH_wrong-key boundary 1")
+                            room.reconcile(3, {28000})
+                            self.assertEqual(sent, [])
+                            room.engine_line("CS16_AUTH_test-key boundary 1")
+                            room.reconcile(4, {28000})
+                        self.assertEqual(sent, expected)
+                    finally:
+                        room.process = None
+                        room.close()
+
+    def test_round_requests_only_affect_the_same_room_instance_at_the_boundary(self):
+        raw = dict(running=True, map="de_dust2", mode="classic", port=28000)
+        with tempfile.TemporaryDirectory() as root, selectors.DefaultSelector() as selector:
+            path = Path(root)
+            room = Room(path, "test", selector, SimpleNamespace(idle=0, start_timeout=45))
+            sent = []
+            room.send = sent.append
+            room.last_state = 1
+            room.process = SimpleNamespace(poll=lambda: None)
+            room.instance_id = "test-instance"
+            room.launched = Desired.parse(raw)
+            room.state = dict(online=True, map="de_dust2", mode="classic", maxPlayers=16,
+                              bots={"status": "ready", "auto": False}, players=[
+                                  {"id": 8, "bot": False}, {"id": 9, "bot": True}, {"id": 4, "bot": False}
+                              ])
+            room.match_id = "test-match"
+            atomic_json(path / "desired.json", raw)
+            try:
+                room.handle_command(b"next_round old-instance de_dust2 kick #4")
+                room.handle_command(b"next_round test-instance cs_office kick #4")
+                room.handle_command(b"next_round test-instance de_dust2 kick #8")
+                room.handle_command(b"next_round test-instance de_dust2 bot_kick #9")
+                room.handle_command(b"next_round test-instance de_dust2 bot_add ct")
+                self.assertEqual(sent, [])
+                room.state["players"].pop(0)
+                room.apply_intent(room.launched, 2, False)
+                self.assertEqual(sent, [])
+                room.apply_intent(room.launched, 3, True)
+                self.assertEqual(sent, ["cs16_bot_kick #9", "yb add_ct"])
+                room.apply_intent(room.launched, 4, True)
+                self.assertEqual(len(sent), 2)
+            finally:
+                room.process = None
+                room.close()
 
 
 if __name__ == "__main__":

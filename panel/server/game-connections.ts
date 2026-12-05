@@ -5,7 +5,11 @@ import { sha, token, tokenPattern } from './accounts';
 
 const digestPattern = /^[a-f0-9]{64}$/;
 export const roleRevisionPattern = /^[a-f0-9]{32}$/;
-const newRevision = () => randomBytes(16).toString('hex');
+export const isGameRound = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 2147483647;
+// Revisions from a previous panel process cannot renew an in-engine lease.
+const authority = randomBytes(8).toString('hex');
+const newRevision = () => authority + randomBytes(8).toString('hex');
 const liveFor = 2_000; // Shorter than the in-engine lease.
 
 type Permission = { revision: string; gameAdmin: boolean };
@@ -18,7 +22,7 @@ type Connection = {
   applied?: Permission;
   voice: VoicePermission;
 };
-type Room = { instance: string; seenAt: number; connections: Map<string, Connection> };
+type Room = { instance: string; round: number; seenAt: number; connections: Map<string, Connection> };
 type Ticket = { instance: string; expires: number; roleDigest: string };
 const live = new Map<string, Room>();
 const tickets = new Map<string, Map<string, Ticket>>();
@@ -55,11 +59,12 @@ function claim(room: string, instance: string, digest: string) {
   return ticket.roleDigest;
 }
 
-function sync(room: string, instance: string, reports: Report[]) {
-  const previous = live.get(room);
+function sync(room: string, instance: string, round: number, reports: Report[]) {
+  const prior = live.get(room);
+  const previous = prior?.instance === instance ? prior : undefined;
   const connections = new Map<string, Connection>();
   for (const { id, ticketDigest, roleDigest, applied } of reports) {
-    const existing = previous?.instance === instance ? previous.connections.get(id) : undefined;
+    const existing = previous?.connections.get(id);
     connections.set(id, {
       id,
       roleDigest: existing?.roleDigest ?? roleDigest ?? (ticketDigest ? claim(room, instance, ticketDigest) : null),
@@ -68,33 +73,58 @@ function sync(room: string, instance: string, reports: Report[]) {
       voice: existing?.voice ?? { alias: token(), muted: false },
     });
   }
-  live.set(room, { instance, seenAt: Date.now(), connections });
-  return Array.from(connections.values(), ({ id, roleDigest, wanted }) => ({ id, roleDigest, ...wanted }));
+  live.set(room, { instance, round: Math.max(previous?.round ?? 0, round), seenAt: Date.now(), connections });
+  return Array.from(connections.values(), connection => {
+    const { id, roleDigest, wanted, applied } = connection;
+    return { id, roleDigest, ...wanted, leaseRevision: activeGameAdmin(connection) ? applied?.revision : undefined };
+  });
 }
 
 function current(room: string, instance: string) {
   const state = live.get(room);
-  return state?.instance === instance && Date.now() - state.seenAt < liveFor ? state.connections : undefined;
+  return state?.instance === instance && Date.now() - state.seenAt < liveFor ? state : undefined;
 }
 
-const confirmed = ({ applied, wanted }: Connection) =>
-  applied?.revision === wanted.revision && applied.gameAdmin === wanted.gameAdmin;
+const activeGameAdmin = (connection?: Connection) =>
+  connection?.applied?.gameAdmin === true && connection.applied.revision.startsWith(authority);
+
+function connectionForToken(state: Room | undefined, digest: string) {
+  for (const connection of state?.connections.values() ?? []) {
+    if (connection.roleDigest === digest) return connection;
+  }
+  return undefined;
+}
 
 export function clientGameAdmin(room: string, instance: string, secret: string) {
+  return activeGameAdmin(connectionForToken(current(room, instance), sha(secret)));
+}
+
+export function gameRound(room: string, instance: string) {
+  return current(room, instance)?.round;
+}
+
+export async function gameAdminAtRound(room: string, instance: string, secret: string, round: number) {
   const digest = sha(secret);
-  return Array.from(current(room, instance)?.values() ?? []).some(
-    connection => connection.roleDigest === digest && connection.wanted.gameAdmin && confirmed(connection),
-  );
+  const deadline = Date.now() + 1_500;
+  while (true) {
+    const state = current(room, instance);
+    if (!state) return undefined;
+    const connection = connectionForToken(state, digest);
+    if (!connection) return false;
+    if (state.round >= round) return activeGameAdmin(connection);
+    if (Date.now() >= deadline) return undefined;
+    await Bun.sleep(25);
+  }
 }
 
 export function gameRoleStatus(room: string, instance: string, id: string) {
-  const connection = current(room, instance)?.get(id);
+  const connection = current(room, instance)?.connections.get(id);
   if (!connection) return null;
-  const ready = confirmed(connection);
+  const gameAdmin = activeGameAdmin(connection);
   return {
-    gameAdmin: ready && connection.wanted.gameAdmin,
+    gameAdmin,
     roleRevision: connection.wanted.revision,
-    rolePending: !ready,
+    rolePending: gameAdmin !== connection.wanted.gameAdmin,
     voiceMuted: connection.roleDigest ? connection.voice.muted : undefined,
   };
 }
@@ -103,7 +133,7 @@ export function voiceIdentity(room: string, secret: string) {
   const instance = live.get(room)?.instance;
   if (!instance) return null;
   const digest = sha(secret);
-  for (const connection of current(room, instance)?.values() ?? []) {
+  for (const connection of current(room, instance)?.connections.values() ?? []) {
     if (connection.roleDigest === digest)
       return { id: connection.id, instance, permission: connection.voice };
   }
@@ -111,12 +141,12 @@ export function voiceIdentity(room: string, secret: string) {
 }
 
 export function voicePermission(room: string, instance: string, id: string) {
-  const connection = current(room, instance)?.get(id);
+  const connection = current(room, instance)?.connections.get(id);
   return connection?.roleDigest ? connection.voice : null;
 }
 
 export function changeGameRole(room: string, instance: string, id: string, roleRevision: string, gameAdmin: boolean) {
-  const connection = current(room, instance)?.get(id);
+  const connection = current(room, instance)?.connections.get(id);
   if (!connection || connection.wanted.revision !== roleRevision) return false;
   connection.wanted = { revision: newRevision(), gameAdmin };
   return true;
@@ -159,12 +189,13 @@ export async function listenForGameAuth(unix: string, onSync: (room: string) => 
       async fetch(req) {
         if (req.method !== 'POST' || new URL(req.url).pathname !== '/sync')
           return new Response(null, { status: 404 });
-        const { room, instance, connections } = await req.json().catch(() => null) ?? {};
+        const { room, instance, round = 0, connections } = await req.json().catch(() => null) ?? {};
         if (typeof room !== 'string' || typeof instance !== 'string' ||
+            (round !== 0 && !isGameRound(round)) ||
             !Array.isArray(connections) || connections.length > 32 || !connections.every(validReport) ||
             new Set(connections.map(connection => connection.id)).size !== connections.length)
           return new Response(null, { status: 400 });
-        const next = sync(room, instance, connections);
+        const next = sync(room, instance, round, connections);
         onSync(room);
         return Response.json({ connections: next });
       },

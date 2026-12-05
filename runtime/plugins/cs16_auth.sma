@@ -2,12 +2,19 @@
 #include <amxmisc>
 
 const GAME_ADMIN = ADMIN_KICK | ADMIN_SLAY | ADMIN_MAP | ADMIN_VOTE | ADMIN_MENU;
+const Float:ROLE_LEASE = 3.0;
 new const RESERVED_FILE[] = "addons/amxmodx/data/.cs16-reserved-names";
 new g_key[40];
 new g_userid[33], g_nonce[33], g_sequence;
 new g_revision[33][33];
 new Float:g_lease[33];
+new g_wanted_revision[33][33], bool:g_wanted_admin[33];
+new Float:g_wanted_lease[33];
 new Trie:g_reserved;
+
+public plugin_natives() {
+    register_native("cs16_apply_game_roles", "apply_pending_roles");
+}
 
 public plugin_init() {
     register_plugin("Live game permissions", "2.0", "CS16");
@@ -55,6 +62,8 @@ public client_putinserver(id) {
     set_user_flags(id, ADMIN_USER);
     g_revision[id][0] = 0;
     g_lease[id] = 0.0;
+    g_wanted_revision[id][0] = 0;
+    g_wanted_lease[id] = 0.0;
     if (!g_key[0] || is_user_bot(id) || is_user_hltv(id))
         return;
 
@@ -78,6 +87,8 @@ public client_disconnect(id) {
     g_userid[id] = g_nonce[id] = 0;
     g_revision[id][0] = 0;
     g_lease[id] = 0.0;
+    g_wanted_revision[id][0] = 0;
+    g_wanted_lease[id] = 0.0;
 }
 
 public client_infochanged(id) {
@@ -187,7 +198,7 @@ stock report_permissions(id, bool:allowed) {
 }
 
 public connection_permissions() {
-    new arg[40], revision[33];
+    new arg[40], revision[33], lease_revision[33];
     read_argv(1, arg, charsmax(arg));
     if (!g_key[0] || !equal(arg, g_key))
         return PLUGIN_HANDLED;
@@ -200,19 +211,38 @@ public connection_permissions() {
         return PLUGIN_HANDLED;
     read_argv(5, arg, charsmax(arg));
     new bool:allowed = equal(arg, "1") != 0;
+    read_argv(6, lease_revision, charsmax(lease_revision));
+    new Float:now = get_gametime();
     for (new id = 1; id <= MaxClients; id++) {
         if (g_nonce[id] != nonce || g_userid[id] != userid || !is_user_connected(id) ||
             get_user_userid(id) != userid || is_user_bot(id) || is_user_hltv(id))
             continue;
-        g_lease[id] = allowed ? get_gametime() + 3.0 : 0.0;
-        new bool:changed = set_game_admin(id, allowed);
-        if (changed || !equal(g_revision[id], revision)) {
-            copy(g_revision[id], charsmax(g_revision[]), revision);
-            report_permissions(id, allowed);
-        }
+        copy(g_wanted_revision[id], charsmax(g_wanted_revision[]), revision);
+        g_wanted_admin[id] = allowed;
+        g_wanted_lease[id] = now + ROLE_LEASE;
+        if (g_lease[id] > now && equal(g_revision[id], lease_revision))
+            g_lease[id] = now + ROLE_LEASE;
         break;
     }
     return PLUGIN_HANDLED;
+}
+
+public apply_pending_roles() {
+    if (!g_key[0]) return;
+    new Float:now = get_gametime();
+    for (new id = 1; id <= MaxClients; id++) {
+        if (!g_nonce[id] || !g_wanted_revision[id][0] || !is_user_connected(id)
+            || get_user_userid(id) != g_userid[id] || (g_wanted_admin[id] && g_wanted_lease[id] <= now))
+            continue;
+        new bool:allowed = g_wanted_admin[id];
+        g_lease[id] = allowed ? now + ROLE_LEASE : 0.0;
+        new bool:changed = set_game_admin(id, allowed);
+        if (changed || !equal(g_revision[id], g_wanted_revision[id])) {
+            copy(g_revision[id], charsmax(g_revision[]), g_wanted_revision[id]);
+            report_permissions(id, allowed);
+        }
+    }
+    server_print("CS16_AUTH_%s boundary %d", g_key, get_param(1));
 }
 
 public expire_permissions() {
