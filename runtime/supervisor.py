@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import secrets
 import shutil
 import signal
 import socket
@@ -27,6 +28,7 @@ ROOM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 MAP = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}")
 PASSWORD = re.compile(r"[A-Za-z0-9_-]{0,64}")
 AUTH_DIGEST = re.compile(r"[a-f0-9]{64}")
+AUTH_REVISION = re.compile(r"[a-f0-9]{32}")
 TERMINAL_COLOR = re.compile(r"\x1b\[[0-9;]*m")
 ENGINE_TIME = re.compile(r"^\[[0-9]{2}:[0-9]{2}:[0-9]{2}\] ")
 MOD_CATALOG = json.loads(Path(__file__).with_name("mod-catalog.json").read_text(encoding="utf-8"))
@@ -60,6 +62,7 @@ class Desired:
     mode: str
     port: int
     max_players: int
+    auto_bots: bool
     settings: dict
     password: str
     wake_at: object
@@ -76,6 +79,7 @@ class Desired:
         mode = raw.get("mode")
         port = raw.get("port")
         max_players = raw.get("maxPlayers", 16)
+        auto_bots = raw.get("autoBots", False)
         wake_at = raw.get("wakeAt")
         if type(running) is not bool or not isinstance(map_name, str) or not MAP.fullmatch(map_name):
             raise ValueError("invalid running or map")
@@ -83,6 +87,8 @@ class Desired:
             raise ValueError("invalid mode or port")
         if not integer(max_players, 2, 32):
             raise ValueError("maxPlayers must be 2–32")
+        if type(auto_bots) is not bool:
+            raise ValueError("autoBots must be a boolean")
         if wake_at is not None and not (
             integer(wake_at, 0, 2**53 - 1) or isinstance(wake_at, str) and 0 < len(wake_at) <= 80
         ):
@@ -107,7 +113,8 @@ class Desired:
         if restart is not None and (not isinstance(restart, str) or not re.fullmatch(r"[a-f0-9-]{36}", restart)):
             raise ValueError("invalid modsRestartAt")
         plugins, uploads = desired_plugins(raw, mode)
-        return cls(running, map_name, mode, port, max_players, settings, password, wake_at,
+        # Dedicated Xash raises legacy limits of two or three to four.
+        return cls(running, map_name, mode, port, max(4, max_players), auto_bots, settings, password, wake_at,
                    plugins, uploads, restart)
 
     def settings_commands(self):
@@ -185,8 +192,8 @@ def command(data):
         return "yb add" if team == "auto" else f"yb add_{team}"
     if name in {"changelevel", "amx_map"} and MAP.fullmatch(value):
         return f"changelevel {value}"
-    if name == "kick" and re.fullmatch(r"#[1-9][0-9]{0,9}", value) and int(value[1:]) <= 2**31 - 1:
-        return f"kick {value}"
+    if name in {"kick", "bot_kick"} and re.fullmatch(r"#[1-9][0-9]{0,9}", value) and int(value[1:]) <= 2**31 - 1:
+        return f"cs16_bot_kick {value}" if name == "bot_kick" else f"kick {value}"
     if name == "sv_password" and len(value) >= 2 and value[0] == value[-1] == '"' and PASSWORD.fullmatch(value[1:-1]):
         return f"sv_password {value}"
     if re.fullmatch(r"[0-9]{1,5}", value):
@@ -330,6 +337,7 @@ class Room:
         self.secrets = set()
         self.auth_key = None
         self.bindings = {}
+        self.auth_dirty = False
         self.next_auth_check = 0
         self.idle_path = path / ".runtime-idle.json"
         try:
@@ -448,21 +456,21 @@ class Room:
         if not self.output_queue:
             self.selector.unregister(fd)
 
-    def game_auth(self, path, digests):
-        body = json.dumps(dict(room=self.path.name, instance=self.instance_id, digests=digests))
+    def sync_connections(self, connections):
+        body = json.dumps(dict(room=self.path.name, instance=self.instance_id, connections=connections))
         conn = http.client.HTTPConnection("localhost", timeout=0.25)
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
                 channel.settimeout(0.25)
                 channel.connect(self.config.auth_socket)
                 conn.sock = channel
-                conn.request("POST", path, body=body, headers={"Content-Type": "application/json"})
+                conn.request("POST", "/sync", body=body, headers={"Content-Type": "application/json"})
                 response = conn.getresponse()
                 if response.status != 200:
                     return None
-                roles = json.loads(response.read(4096)).get("roles")
-                if isinstance(roles, list) and len(roles) == len(digests):
-                    return roles
+                results = json.loads(response.read(16384)).get("connections")
+                if isinstance(results, list) and len(results) == len(connections):
+                    return results
         except (OSError, ValueError, http.client.HTTPException):
             return None
         finally:
@@ -470,32 +478,59 @@ class Room:
         return None
 
     def auth_command(self, fields):
-        if self.quit_reason or len(fields) not in (3, 4):
+        if self.quit_reason:
+            return
+        if fields == ["reset"]:
+            self.bindings.clear()
+            self.auth_dirty = True
+            return
+        if len(fields) not in (3, 4, 5):
             return
         operation, userid, nonce, *args = fields
         if not (userid.isascii() and userid.isdigit() and 0 < int(userid) <= 2147483647
                 and nonce.isascii() and nonce.isdigit() and 0 < int(nonce) <= 2147483647):
             return
+        key = (int(userid), int(nonce))
         if operation == "drop" and not args:
-            self.bindings.pop((userid, nonce), None)
-        elif operation == "claim" and args and AUTH_DIGEST.fullmatch(args[0]):
-            roles = self.game_auth("/claim", args)
-            if roles is not None and type(roles[0]) is bool:
-                self.bindings[(userid, nonce)] = args[0]
-                self.send(f"cs16_player_auth {userid} {nonce} {int(roles[0])}")
+            self.bindings.pop(key, None)
+            self.auth_dirty = True
+        elif operation == "join" and len(args) == 1 and (args[0] == "-" or AUTH_DIGEST.fullmatch(args[0])):
+            if key in self.bindings:
+                return
+            for previous in [entry for entry in self.bindings if entry[0] == key[0]]:
+                self.bindings.pop(previous)
+            binding = dict(id=secrets.token_urlsafe(32))
+            if args[0] != "-":
+                binding["ticketDigest"] = args[0]
+            self.bindings[key] = binding
+            self.auth_dirty = True
+        elif (operation == "applied" and key in self.bindings and len(args) == 2
+              and AUTH_REVISION.fullmatch(args[0]) and args[1] in ("0", "1")):
+            self.bindings[key]["applied"] = dict(revision=args[0], gameAdmin=args[1] == "1")
+            self.auth_dirty = True
 
     def refresh_auth(self, now):
-        if self.bindings and now >= self.next_auth_check:
-            self.next_auth_check = now + 1
-            bindings = list(self.bindings.items())
-            roles = self.game_auth("/roles", [digest for _, digest in bindings])
-            if roles is None:
-                # The in-engine lease expires if the authority is unavailable.
-                return
-            for ((userid, nonce), _), allowed in zip(bindings, roles):
-                if allowed is None:
-                    self.bindings.pop((userid, nonce), None)
-                self.send(f"cs16_player_auth {userid} {nonce} {int(allowed is True)}")
+        if not (self.auth_dirty or self.bindings) or now < self.next_auth_check:
+            return
+        self.next_auth_check = now + 0.4
+        bindings = list(self.bindings.items())
+        results = self.sync_connections([binding for _, binding in bindings])
+        if results is None:
+            # Flags expire in the engine if the panel stops renewing them.
+            return
+        self.auth_dirty = False
+        for ((userid, nonce), binding), result in zip(bindings, results):
+            if not isinstance(result, dict) or result.get("id") != binding["id"]:
+                continue
+            revision, allowed = result.get("revision"), result.get("gameAdmin")
+            if not isinstance(revision, str) or not AUTH_REVISION.fullmatch(revision) or type(allowed) is not bool:
+                continue
+            private = result.get("roleDigest")
+            if isinstance(private, str) and AUTH_DIGEST.fullmatch(private):
+                binding["roleDigest"] = private
+            binding.pop("ticketDigest", None)
+            if allowed or binding.get("applied") != dict(revision=revision, gameAdmin=False):
+                self.send(f"cs16_player_auth {self.auth_key} {userid} {nonce} {revision} {int(allowed)}")
 
     def read_engine(self):
         data = os.read(self.process.stdout.fileno(), 65536)
@@ -516,7 +551,7 @@ class Room:
             if self.auth_key and marker == "CS16_AUTH_" + self.auth_key:
                 self.auth_command(rest.split())
             return
-        if re.search(r'(?:setinfo\s+|\\)_cs16(?:\s|\\)', line, re.I):
+        if 'cs16_player_auth' in line or re.search(r'(?:setinfo\s+|\\)_cs16(?:\s|\\)', line, re.I):
             return
         if marker not in {"CS16_STATE", "CS16_PLAYER", "CS16_AMXX", "CS16_END", "CS16_EVENT"}:
             self.log(line)
@@ -566,13 +601,30 @@ class Room:
                     and player.get("team") in ("CT", "T", "SPEC", "UNASSIGNED")
                     and integer(player.get("ping"), 0, 65535) and type(player.get("bot")) is bool):
                 players.append({k: player[k] for k in ("id", "name", "team", "ping", "bot")})
+        humans = {player["id"] for player in players if not player["bot"]}
+        live_ids = {}
+        for key, binding in list(self.bindings.items()):
+            if key[0] not in humans:
+                self.bindings.pop(key)
+                self.auth_dirty = True
+            else:
+                live_ids[key[0]] = binding["id"]
+        new_roster = [dict(player, connectionId=live_ids[player["id"]])
+                      if player["id"] in live_ids else player for player in players]
         previous = self.state
         new_map_or_mode = not previous["online"] or previous["map"] != map_name or previous["mode"] != mode
         new_match = not self.match_id or new_map_or_mode
         if new_match:
             self.finish_match("map_change")
         state = dict(online=True, map=map_name, mode=mode, maxPlayers=slots, settings=settings,
-                     players=players, instanceId=self.instance_id)
+                     players=new_roster, instanceId=self.instance_id)
+        bots = payload.get("bots")
+        if (isinstance(bots, dict) and type(bots.get("auto")) is bool
+                and bots.get("status") in ("ready", "missing_graph", "unavailable")
+                and integer(bots.get("heldSlots"), 0, slots)):
+            state["bots"] = {key: bots[key] for key in ("auto", "status", "heldSlots")}
+            if bots["auto"] != self.desired.auto_bots:
+                self.send(f"cs16_bot_auto {int(self.desired.auto_bots)}")
         if type(payload.get("roundHud")) is bool:
             state["roundHud"] = payload["roundHud"]
         if payload.get("pluginInventory") is True:
@@ -595,7 +647,8 @@ class Room:
         new_players = {p["id"]: p for p in players}
         for event_type, removed, added in (("leave", old_players, new_players), ("join", new_players, old_players)):
             for user_id in removed.keys() - added.keys():
-                self.event(event_type, **dict(removed[user_id], map=map_name, mode=mode))
+                player = {key: value for key, value in removed[user_id].items() if key != "connectionId"}
+                self.event(event_type, **player, map=map_name, mode=mode)
 
     def launch(self, desired, now):
         self.work = Path(tempfile.mkdtemp(prefix=f"{self.path.name}-", dir=self.path.parent / ".instances"))
@@ -673,6 +726,8 @@ class Room:
             self.log(f"[runtime] room stopped ({reason}, exit {self.process.returncode})")
         self.process = self.launched = self.pending = self.quit_reason = None
         self.bindings.clear()
+        self.auth_dirty = False
+        self.next_auth_check = 0
         self.stdout.clear()
         self.output_queue.clear()
         self.cleanup_work()

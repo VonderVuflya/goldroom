@@ -24,7 +24,6 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY vite.config.ts tsconfig.json ./
 COPY src/client ./src/client
-COPY --from=engine /xashds/public/assets/menu_emscripten_wasm32-D-hk5UhE.wasm ./src/client/src/client-libs/menu_emscripten_wasm32.wasm
 COPY --from=engine /xashds/public/assets/client_emscripten_wasm32-DTnwlpUC.wasm ./src/client/src/client-libs/client_emscripten_wasm32.wasm
 COPY --from=engine /xashds/public/assets/cs_emscripten_wasm32-fWg_6yVZ.so ./src/client/src/client-libs/cs_emscripten_wasm32.so
 RUN npm run build -- --base=./

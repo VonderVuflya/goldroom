@@ -2,8 +2,8 @@ import type { RoomContent } from "./room-content"
 
 export const modes = ["Classic", "Deathmatch", "GunGame", "Zombie"] as const
 export type Id = string | number
-export type User = { id: Id; name: string; nickname: string; owner: boolean; gameAdmin: boolean }
-export type Room = { id: Id; name: string; ownerId: Id; mode: string; map: string }
+export type User = { id: Id; name: string; nickname: string; owner: boolean }
+export type Room = { id: Id; name: string; ownerId: Id; mode: string; map: string; online: boolean; humans: number; bots: number; maxPlayers: number }
 export type Settings = {
   startMoney: number
   freezeTime: number
@@ -11,16 +11,29 @@ export type Settings = {
   friendlyFire: boolean
   private: boolean
 }
-export type Player = { id: Id; name: string; team: string; ping: number }
+export type Player = {
+  id: Id
+  name: string
+  team: string
+  ping: number
+  bot?: boolean
+  connectionId?: string
+  gameAdmin?: boolean
+  roleRevision?: string
+  rolePending?: boolean
+}
 export type MapEntry = string | { name: string; imageUrl?: string }
 export type RecordEntry = Record<string, unknown>
 export type ModAction = "install" | "enable" | "disable" | "uninstall"
+export type ModLink = { label: string; url: string }
 export type RoomMod = {
   id: string
   name: string
   description: string
   kind: "mode" | "plugin"
   source: "system" | "catalog" | "upload"
+  sourceLink?: ModLink
+  infoLink?: ModLink
   installed: boolean
   enabled: boolean
   active: boolean | null
@@ -31,6 +44,7 @@ export type RoomMod = {
 }
 export type RoomMods = {
   mods: RoomMod[]
+  communityLinks?: ModLink[]
   desiredMode: string
   activeMode: string | null
   restartRequired: boolean
@@ -49,9 +63,12 @@ export type RoomView = {
 
 type SettingsState = {
   online: boolean
+  instanceId: string | null
   map: string
   mode: string
   maxPlayers: number
+  desiredMaxPlayers: number
+  bots: { desiredAuto: boolean; auto: boolean | null; status: "offline" | "ready" | "missing_graph" | "unavailable"; heldSlots: number }
   players: Player[]
   settings: Settings
 }
@@ -70,6 +87,7 @@ export async function api<T>(path: string, method = "GET", data?: object, signal
     method,
     signal,
     credentials: "same-origin",
+    cache: "no-store",
     headers: data && !multipart ? { "Content-Type": "application/json" } : undefined,
     body: multipart ? data : data ? JSON.stringify(data) : undefined,
   })

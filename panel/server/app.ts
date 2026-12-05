@@ -35,9 +35,11 @@ import {
   setLegacyRoomMode, uploadRoomMod,
 } from './room-mods';
 import {
-  account, accounts, accountSession, activate, engineTicket, listenForGameAuth,
-  newLaunch, sha, token, tokenPattern,
+  account, accounts, accountSession, activate, newLaunch, sha, token, tokenPattern, validGameSession,
 } from './accounts';
+import {
+  changeGameRole, clientGameAdmin, gameRoleStatus, listenForGameAuth, newConnectionTicket, roleRevisionPattern,
+} from './game-connections';
 
 const port = Number(process.env.PORT || 8080);
 const first = Number(process.env.CS16_FIRST_PORT || 27018);
@@ -197,13 +199,23 @@ function send(id: string, lines: string[]) {
 }
 function snapshot(id: string, d: any) {
   const s = readJson(join(dir(id), 'state.json'), {});
+  const online = s.online === true;
+  const desiredMaxPlayers = Math.max(4, d.maxPlayers ?? 16);
+  const botStatus = s.bots?.status;
   return {
-    online: s.online === true,
+    online,
     instanceId: typeof s.instanceId === 'string' ? s.instanceId : null,
     map: s.map || d.map,
     mode: modeName(s.mode) || modeName(d.mode),
-    maxPlayers: s.maxPlayers || d.maxPlayers,
-    players: Array.isArray(s.players) ? s.players : [],
+    maxPlayers: online ? s.maxPlayers || desiredMaxPlayers : desiredMaxPlayers,
+    desiredMaxPlayers,
+    players: online && Array.isArray(s.players) ? s.players : [],
+    bots: {
+      desiredAuto: d.autoBots === true,
+      auto: online && typeof s.bots?.auto === 'boolean' ? s.bots.auto : null,
+      status: !online ? 'offline' : ['ready', 'missing_graph'].includes(botStatus) ? botStatus : 'unavailable',
+      heldSlots: online ? s.bots?.heldSlots ?? 0 : 0,
+    },
     settings: {
       ...defaults,
       ...d.settings,
@@ -240,7 +252,6 @@ setInterval(() => {
   for (const [k, v] of limits) if (v.until < Date.now()) limits.delete(k);
   db.query('DELETE FROM sessions WHERE expires<?').run(Date.now());
   db.query('DELETE FROM game_launches WHERE expires<?').run(Date.now());
-  db.query('DELETE FROM engine_tickets WHERE used=0 AND expires<?').run(Date.now());
 }, 60_000).unref();
 async function body(req: Request) {
   if (!req.headers.get('content-type')?.includes('application/json'))
@@ -313,14 +324,17 @@ function play(r: any, d: any, s: any, auth?: { session: string; expires: number 
     },
   });
 }
-function roomInfo(r: any) {
-  const d = desired(r.id);
+function roomInfo(r: any, state = snapshot(r.id, desired(r.id))) {
   return {
     id: r.id,
     name: r.name,
     ownerId: r.ownerId,
-    map: d.map,
-    mode: modeName(d.mode),
+    map: state.map,
+    mode: state.mode,
+    online: state.online,
+    humans: state.players.filter((player: { bot: boolean }) => !player.bot).length,
+    bots: state.players.filter((player: { bot: boolean }) => player.bot).length,
+    maxPlayers: state.maxPlayers,
   };
 }
 function streamLog(id: string, req: Request) {
@@ -392,7 +406,7 @@ const server = Bun.serve({
         method = req.method,
         get = method === 'GET';
       if (get && path === '/health') return new Response(null, { status: 204 });
-      const game = /^\/public\/game\/(\d{4,5})\/(activate|ticket)$/.exec(path);
+      const game = /^\/public\/game\/(\d{4,5})\/(activate|ticket|role)$/.exec(path);
       if (game) {
         if (method !== 'POST') fail(405, 'Метод недоступен.');
         if (req.headers.get('origin') !== gameOrigin)
@@ -416,14 +430,22 @@ const server = Bun.serve({
         }
         const state = snapshot(room.id, desired(room.id));
         if (!state.online || !state.instanceId) fail(503, 'Игровой сервер ещё запускается.');
-        const gameCookie = readCookie(req, 'cs_game');
-        if (!tokenPattern.test(gameCookie)) return fail(401, 'Игровая сессия истекла. Открой игру из панели снова.');
-        throttle('game:' + sha(gameCookie), 20);
+        if (game[2] === 'role') {
+          const { token: secret } = await body(req);
+          if (typeof secret !== 'string' || !tokenPattern.test(secret))
+            fail(400, 'Некорректный токен подключения.');
+          return json({ gameAdmin: clientGameAdmin(room.id, state.instanceId!, secret) });
+        }
         const { id } = await body(req);
-        if (typeof id !== 'string') return fail(400, 'Не удалось определить игровой аккаунт.');
-        const ticket = engineTicket(gameCookie, room.id, state.instanceId, id);
-        if (!ticket) fail(401, 'Игровая сессия истекла. Открой игру из панели снова.');
-        return json({ ticket });
+        if (id !== null) {
+          if (typeof id !== 'string') fail(400, 'Не удалось определить игровой аккаунт.');
+          const gameCookie = readCookie(req, 'cs_game');
+          if (!validGameSession(gameCookie, room.id, id))
+            fail(401, 'Игровая сессия истекла. Открой игру из панели снова.');
+        }
+        const ticket = newConnectionTicket(room.id, state.instanceId!);
+        if (!ticket) fail(429, 'Слишком много попыток подключения. Попробуй через минуту.');
+        return json(ticket);
       }
       if (!get && req.headers.get('origin') !== origin)
         fail(403, 'Недопустимый источник запроса.');
@@ -515,11 +537,10 @@ const server = Bun.serve({
       }
       if (path.startsWith('/api/')) {
         if (!user || !authenticated) return fail(401, 'Войди в профиль.');
-        const permissions = /^\/api\/users\/([^/]+)\/game-admin$/.exec(path);
-        if (path === '/api/users' || permissions) {
+        if (path === '/api/users') {
           if (!user.owner) fail(403, 'Пользователями управляет владелец сервера.');
-          if (path === '/api/users' && get) return json({ users: accounts() });
-          if (path === '/api/users' && method === 'POST') {
+          if (get) return json({ users: accounts() });
+          if (method === 'POST') {
             const b = await body(req);
             const name = userName(b.name);
             const hash = await Bun.password.hash(password(b.password, 10));
@@ -527,17 +548,6 @@ const server = Bun.serve({
             if (!db.query('INSERT OR IGNORE INTO users VALUES(?,?,?)').run(id, name, hash).changes)
               fail(409, 'Логин уже занят.');
             return json({ user: account(id) }, 201);
-          }
-          if (permissions && method === 'PUT') {
-            const id = permissions[1];
-            const target = account(id);
-            if (!target) return fail(404, 'Пользователь не найден.');
-            if (target.owner) fail(409, 'Игровые права владельца действуют постоянно.');
-            const { gameAdmin } = await body(req);
-            if (typeof gameAdmin !== 'boolean') fail(400, 'Укажи новое состояние игровых прав.');
-            if (gameAdmin) db.query('INSERT OR IGNORE INTO game_admins VALUES(?)').run(id);
-            else db.query('DELETE FROM game_admins WHERE user=?').run(id);
-            return json({ user: account(id) });
           }
           return fail(405, 'Метод недоступен.');
         }
@@ -556,7 +566,7 @@ const server = Bun.serve({
                   r.ownerId === user.id ||
                   !desired(String(r.id)).settings.private,
               )
-              .map(roomInfo),
+              .map(r => roomInfo(r)),
             canHost:
               !owner ||
               process.env.CS16_OPEN_HOSTING === '1' ||
@@ -583,6 +593,22 @@ const server = Bun.serve({
         if (!m) fail(404, 'Маршрут не найден.');
         const [, id, action] = m!;
         const r: any = db.query('SELECT * FROM rooms WHERE id=?').get(id);
+        if (action === 'gameadmin') {
+          if (!r) return fail(404, 'Комната не найдена.');
+          if (r.ownerId !== user.id && !user.owner) return fail(403, 'Правами управляет владелец комнаты.');
+          if (method !== 'PUT') return fail(405, 'Метод недоступен.');
+          const { connectionId, roleRevision, gameAdmin } = await body(req);
+          if (typeof connectionId !== 'string' || !tokenPattern.test(connectionId) ||
+              typeof roleRevision !== 'string' || !roleRevisionPattern.test(roleRevision) ||
+              typeof gameAdmin !== 'boolean')
+            return fail(400, 'Укажи подключение и новое состояние прав.');
+          const state = snapshot(id, desired(id));
+          if (!state.online || !state.instanceId ||
+              !state.players.some((player: any) => player.bot === false && player.connectionId === connectionId) ||
+              !changeGameRole(id, state.instanceId, connectionId, roleRevision, gameAdmin))
+            return fail(409, 'Подключение или права игрока изменились.');
+          return json({ ok: true }, 202);
+        }
         if (action === 'mods' || action === 'mods/upload' || action === 'mods/restart') {
           if (!r) return fail(404, 'Комната не найдена.');
           const manage = r.ownerId === user.id || user.owner;
@@ -610,8 +636,17 @@ const server = Bun.serve({
         if (get && !action) {
           ingest(id);
           return json({
-            room: roomInfo(r),
-            state: s,
+            room: roomInfo(r, s),
+            state: {
+              ...s,
+              players: s.players.map(({ connectionId, ...player }: any) => {
+                const role = s.online && s.instanceId && typeof connectionId === 'string'
+                  ? gameRoleStatus(id, s.instanceId, connectionId) : null;
+                return (r.ownerId === user.id || user.owner) && role
+                  ? { ...player, connectionId, ...role }
+                  : { ...player, gameAdmin: role?.gameAdmin ?? false };
+              }),
+            },
             maps: roomMaps(id),
             content: r.ownerId === user.id ? {
               map: roomMapCatalog(id, r.port),
@@ -714,19 +749,37 @@ const server = Bun.serve({
             },
             password: pw,
           });
-        } else if (action === 'kick') {
-          const pid = Number(b.id);
+        } else if (action === 'slots') {
+          const maxPlayers = integer(b.maxPlayers, 4, 32);
+          if (typeof b.autoBots !== 'boolean') fail(400, 'Проверь переключатель автозаполнения.');
+          saveDesired(id, {
+            ...d,
+            ...(maxPlayers !== live.desiredMaxPlayers ? { maxPlayers } : {}),
+            autoBots: b.autoBots,
+          });
+        } else if (action === 'kick' || action === 'botkick') {
+          const pid = b.id;
+          const isBot = action === 'botkick';
           if (
+            !live.online ||
+            (isBot && (!live.instanceId || b.instanceId !== live.instanceId)) ||
             !Number.isSafeInteger(pid) ||
             pid <= 0 ||
-            !live.players.some((p: any) => Number(p.id) === pid)
+            !live.players.some((p: any) => p.id === pid && (p.bot === true) === isBot)
           )
-            fail(409, 'Игрок уже покинул сервер.');
-          send(id, ['kick #' + pid]);
+            fail(409, isBot ? 'Бот уже покинул сервер.' : 'Игрок уже покинул сервер.');
+          send(id, [(isBot ? 'bot_kick #' : 'kick #') + pid]);
         } else if (action === 'bots') {
           const team = String(b.team || 'auto').toLowerCase();
           if (!['ct', 't', 'auto'].includes(team))
             fail(400, 'Неизвестная команда.');
+          if (live.bots.status === 'missing_graph')
+            fail(409, 'Для текущей карты у YaPB отсутствует граф навигации.');
+          if (live.bots.status !== 'ready') fail(409, 'YaPB сейчас недоступен.');
+          if (live.bots.desiredAuto || live.bots.auto !== false)
+            fail(409, 'Дождись выключения автозаполнения перед ручным добавлением бота.');
+          if (live.maxPlayers !== live.desiredMaxPlayers) fail(409, 'Комната меняет лимит игроков.');
+          if (live.players.length >= live.maxPlayers) fail(409, 'В комнате нет свободных мест.');
           send(id, [team === 'auto' ? 'bot_add' : 'bot_add ' + team]);
         } else if (action === 'restart') send(id, ['sv_restart 1']);
         else fail(404, 'Действие не найдено.');

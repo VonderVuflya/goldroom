@@ -24,6 +24,10 @@ body {
   z-index: 2;
 }
 
+#desktop[hidden] {
+  display: none;
+}
+
 canvas {
   z-index: 1;
 }

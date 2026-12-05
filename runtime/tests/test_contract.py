@@ -30,6 +30,25 @@ class ContractTest(unittest.TestCase):
         self.assertTrue(desired.settings["private"])
         self.assertIn('sv_password "good-token"', desired.settings_commands())
 
+    def test_room_capacity_and_bot_intent_are_independent(self):
+        raw = dict(running=True, map="de_dust2", mode="classic", port=28000)
+        self.assertEqual(Desired.parse(raw).max_players, 16)
+        self.assertFalse(Desired.parse(raw).auto_bots)
+        self.assertEqual(Desired.parse({**raw, "maxPlayers": 2}).max_players, 4)
+        self.assertEqual(Desired.parse({**raw, "maxPlayers": 3}).max_players, 4)
+        desired = Desired.parse({**raw, "maxPlayers": 10, "autoBots": True})
+        self.assertEqual(desired.max_players, 10)
+        self.assertTrue(desired.auto_bots)
+        for invalid in ({"maxPlayers": 33}, {"maxPlayers": True}, {"autoBots": 1}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                Desired.parse({**raw, **invalid})
+
+    def test_bot_kick_targets_a_user_id(self):
+        self.assertEqual(command(b"bot_kick #218"), "cs16_bot_kick #218")
+        for line in (b"bot_kick #0", b"bot_kick #218;quit", b"bot_kick name"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                command(line)
+
     def test_only_a_new_play_request_wakes_an_idle_room(self):
         raw = dict(running=True, map="de_dust2", mode="classic", port=28000, wakeAt=5)
         self.assertFalse(wake_requested(Desired.parse({**raw, "mode": "zombie"}), {"wakeAt": 5}))

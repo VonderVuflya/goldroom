@@ -1,0 +1,148 @@
+import { randomBytes } from 'node:crypto';
+import { lstatSync, unlinkSync } from 'node:fs';
+import { createConnection } from 'node:net';
+import { sha, token, tokenPattern } from './accounts';
+
+const digestPattern = /^[a-f0-9]{64}$/;
+export const roleRevisionPattern = /^[a-f0-9]{32}$/;
+const newRevision = () => randomBytes(16).toString('hex');
+const liveFor = 2_000; // Shorter than the in-engine lease.
+
+type Permission = { revision: string; gameAdmin: boolean };
+type Report = { id: string; ticketDigest?: string; roleDigest?: string; applied?: Permission };
+type Connection = { id: string; roleDigest: string | null; wanted: Permission; applied?: Permission };
+type Room = { instance: string; seenAt: number; connections: Map<string, Connection> };
+type Ticket = { instance: string; expires: number; roleDigest: string };
+const live = new Map<string, Room>();
+const tickets = new Map<string, Map<string, Ticket>>();
+
+function pruneTickets(pending: Map<string, Ticket>, now: number) {
+  for (const [digest, ticket] of pending) if (ticket.expires <= now) pending.delete(digest);
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [room, pending] of tickets) {
+    pruneTickets(pending, now);
+    if (!pending.size) tickets.delete(room);
+  }
+  for (const [room, state] of live) if (now - state.seenAt > 60_000) live.delete(room);
+}, 60_000).unref();
+
+export function newConnectionTicket(room: string, instance: string) {
+  let pending = tickets.get(room);
+  if (!pending) tickets.set(room, pending = new Map());
+  const now = Date.now();
+  pruneTickets(pending, now);
+  if (pending.size >= 256) return null;
+  const ticket = token(), roleToken = token();
+  pending.set(sha(ticket), { instance, expires: now + 60_000, roleDigest: sha(roleToken) });
+  return { ticket, roleToken };
+}
+
+function claim(room: string, instance: string, digest: string) {
+  const pending = tickets.get(room);
+  const ticket = pending?.get(digest);
+  if (!ticket || ticket.instance !== instance || ticket.expires <= Date.now()) return null;
+  pending!.delete(digest);
+  return ticket.roleDigest;
+}
+
+function sync(room: string, instance: string, reports: Report[]) {
+  const previous = live.get(room);
+  const connections = new Map<string, Connection>();
+  for (const { id, ticketDigest, roleDigest, applied } of reports) {
+    const existing = previous?.instance === instance ? previous.connections.get(id) : undefined;
+    connections.set(id, {
+      id,
+      roleDigest: existing?.roleDigest ?? roleDigest ?? (ticketDigest ? claim(room, instance, ticketDigest) : null),
+      wanted: existing?.wanted ?? { revision: newRevision(), gameAdmin: false },
+      applied,
+    });
+  }
+  live.set(room, { instance, seenAt: Date.now(), connections });
+  return Array.from(connections.values(), ({ id, roleDigest, wanted }) => ({ id, roleDigest, ...wanted }));
+}
+
+function current(room: string, instance: string) {
+  const state = live.get(room);
+  return state?.instance === instance && Date.now() - state.seenAt < liveFor ? state.connections : undefined;
+}
+
+const confirmed = ({ applied, wanted }: Connection) =>
+  applied?.revision === wanted.revision && applied.gameAdmin === wanted.gameAdmin;
+
+export function clientGameAdmin(room: string, instance: string, secret: string) {
+  const digest = sha(secret);
+  return Array.from(current(room, instance)?.values() ?? []).some(
+    connection => connection.roleDigest === digest && connection.wanted.gameAdmin && confirmed(connection),
+  );
+}
+
+export function gameRoleStatus(room: string, instance: string, id: string) {
+  const connection = current(room, instance)?.get(id);
+  if (!connection) return null;
+  const ready = confirmed(connection);
+  return {
+    gameAdmin: ready && connection.wanted.gameAdmin,
+    roleRevision: connection.wanted.revision,
+    rolePending: !ready,
+  };
+}
+
+export function changeGameRole(room: string, instance: string, id: string, roleRevision: string, gameAdmin: boolean) {
+  const connection = current(room, instance)?.get(id);
+  if (!connection || connection.wanted.revision !== roleRevision) return false;
+  connection.wanted = { revision: newRevision(), gameAdmin };
+  return true;
+}
+
+function validReport(value: unknown): value is Report {
+  if (!value || typeof value !== 'object') return false;
+  const report = value as Report;
+  return typeof report.id === 'string' && tokenPattern.test(report.id) &&
+    (report.ticketDigest === undefined || typeof report.ticketDigest === 'string' && digestPattern.test(report.ticketDigest)) &&
+    (report.roleDigest === undefined || typeof report.roleDigest === 'string' && digestPattern.test(report.roleDigest)) &&
+    (report.applied === undefined || report.applied !== null && typeof report.applied.revision === 'string' &&
+      roleRevisionPattern.test(report.applied.revision) && typeof report.applied.gameAdmin === 'boolean');
+}
+
+// Only the room supervisor can reach this socket in the shared private directory.
+export async function listenForGameAuth(unix: string) {
+  const stale = lstatSync(unix, { throwIfNoEntry: false });
+  if (stale) {
+    if (!stale.isSocket()) throw Error('Game authorization endpoint is not a Unix socket');
+    await new Promise<void>((ready, reject) => {
+      const peer = createConnection(unix);
+      peer.once('connect', () => {
+        peer.destroy();
+        reject(Error('Game authorization socket is already serving requests'));
+      });
+      peer.once('error', error => {
+        if (error.code === 'ECONNREFUSED' || error.code === 'ENOENT') ready();
+        else reject(error);
+      });
+    });
+    const current = lstatSync(unix, { throwIfNoEntry: false });
+    if (current?.isSocket() && current.ino === stale.ino && current.dev === stale.dev) unlinkSync(unix);
+  }
+  const previous = process.umask(0o077);
+  try {
+    Bun.serve({
+      unix,
+      maxRequestBodySize: 16_384,
+      async fetch(req) {
+        if (req.method !== 'POST' || new URL(req.url).pathname !== '/sync')
+          return new Response(null, { status: 404 });
+        const { room, instance, connections } = await req.json().catch(() => null) ?? {};
+        if (typeof room !== 'string' || typeof instance !== 'string' ||
+            !Array.isArray(connections) || connections.length > 32 || !connections.every(validReport) ||
+            new Set(connections.map(connection => connection.id)).size !== connections.length)
+          return new Response(null, { status: 400 });
+        return Response.json({ connections: sync(room, instance, connections) });
+      },
+    });
+  } finally {
+    process.umask(previous);
+  }
+}

@@ -19,6 +19,8 @@ const ZOMBIE_TASK = 201;
 
 new g_mode, g_slots;
 new g_money, g_freeze, g_gravity, g_friendly, g_password;
+new g_bot_auto, g_bot_quota, g_held_slots;
+new bool:g_graph_available, bool:g_bot_kick_pending[33];
 new g_winner[8], g_levels[33];
 new bool:g_infected[33], bool:g_bot[33], bool:g_zombies_active, bool:g_mode_over;
 new CsTeams:g_original_team[33];
@@ -31,9 +33,13 @@ public plugin_init() {
     g_friendly = get_cvar_pointer("mp_friendlyfire");
     g_password = get_cvar_pointer("sv_password");
     g_slots = get_maxplayers();
+    g_bot_auto = register_cvar("cs16_auto_bots", "0", FCVAR_PROTECTED);
+    register_cvar("cs16_bot_displace", "1", FCVAR_PROTECTED);
 
     register_event("DeathMsg", "on_kill", "a");
     register_srvcmd("cs16_kick", "kick_player");
+    register_srvcmd("cs16_bot_kick", "kick_bot");
+    register_srvcmd("cs16_bot_auto", "configure_bots");
     register_event("SendAudio", "on_ct_win", "a", "2=%!MRAD_ctwin");
     register_event("SendAudio", "on_t_win", "a", "2=%!MRAD_terwin");
     register_logevent("on_round_start", 2, "1=Round_Start");
@@ -66,10 +72,52 @@ public plugin_cfg() {
         set_cvar_num("mp_autoteambalance", 0);
         set_cvar_num("mp_limitteams", 0);
     }
+    new map[48], graph[96];
+    get_mapname(map, charsmax(map));
+    formatex(graph, charsmax(graph), "addons/yapb/data/graph/%s.graph", map);
+    g_graph_available = bool:file_exists(graph, true);
+    g_bot_quota = get_cvar_pointer("yb_quota");
     set_task(1.0, "publish_state", .flags = "b");
 }
 
-public kick_player() {
+public configure_bots() {
+    new value[4];
+    read_argv(1, value, charsmax(value));
+    new enabled = equal(value, "1");
+    if (get_pcvar_num(g_bot_auto) != enabled) {
+        set_pcvar_num(g_bot_auto, enabled);
+        g_held_slots = 0;
+        if (g_bot_quota) {
+            if (enabled) {
+                update_quota();
+            } else {
+                set_pcvar_num(g_bot_quota, 0);
+            }
+        }
+    }
+}
+
+stock bool:room_bot(id) {
+    return g_bot[id] || bool:is_user_bot(id);
+}
+
+stock update_quota() {
+    if (!g_bot_quota || !g_graph_available || !get_pcvar_num(g_bot_auto)) {
+        return;
+    }
+    new humans;
+    for (new id = 1; id <= g_slots; id++) {
+        if ((is_user_connected(id) || is_user_connecting(id)) && !room_bot(id)) {
+            humans++;
+        }
+    }
+    new quota = max(0, g_slots - humans - g_held_slots);
+    if (get_pcvar_num(g_bot_quota) != quota) {
+        set_pcvar_num(g_bot_quota, quota);
+    }
+}
+
+stock kick_room_client(bool:bot) {
     new target[16];
     read_argv(1, target, charsmax(target));
     new userid = str_to_num(target[1]);
@@ -77,18 +125,25 @@ public kick_player() {
         return;
     }
     for (new id = 1; id <= g_slots; id++) {
-        if (is_user_connected(id) && get_user_userid(id) == userid) {
-            if (g_bot[id]) {
-                new quota = get_cvar_pointer("yb_quota");
-                if (quota) {
-                    set_pcvar_num(quota, max(0, get_pcvar_num(quota) - 1));
+        if (is_user_connected(id) && get_user_userid(id) == userid && room_bot(id) == bot) {
+            if (bot && g_bot_quota) {
+                if (g_bot_kick_pending[id]) {
+                    return;
                 }
+                g_bot_kick_pending[id] = true;
+                if (get_pcvar_num(g_bot_auto)) {
+                    g_held_slots = min(g_slots, g_held_slots + 1);
+                }
+                set_pcvar_num(g_bot_quota, max(0, get_pcvar_num(g_bot_quota) - 1));
             }
             server_cmd("kick #%d", userid);
             return;
         }
     }
 }
+
+public kick_player() { kick_room_client(false); }
+public kick_bot() { kick_room_client(true); }
 
 stock send_json(const marker[], JSON:message) {
     new text[512];
@@ -105,6 +160,13 @@ public publish_state() {
     json_object_set_string(snapshot, "map", map);
     json_object_set_string(snapshot, "mode", MODE_NAMES[g_mode]);
     json_object_set_number(snapshot, "maxPlayers", g_slots);
+    update_quota();
+    new JSON:bots = json_init_object();
+    json_object_set_bool(bots, "auto", get_pcvar_num(g_bot_auto) != 0);
+    json_object_set_number(bots, "heldSlots", g_held_slots);
+    json_object_set_string(bots, "status", !g_bot_quota ? "unavailable" : (g_graph_available ? "ready" : "missing_graph"));
+    json_object_set_value(snapshot, "bots", bots);
+    json_free(bots);
     json_object_set_bool(snapshot, "pluginInventory", true);
     new round_hud = get_cvar_pointer("cs16_round_hud");
     if (round_hud) {
@@ -132,7 +194,7 @@ public publish_state() {
         json_object_set_string(player, "name", name);
         json_object_set_string(player, "team", TEAM_NAMES[_:cs_get_user_team(id)]);
         json_object_set_number(player, "ping", max(ping, 0));
-        g_bot[id] = g_bot[id] || bool:is_user_bot(id);
+        g_bot[id] = room_bot(id);
         json_object_set_bool(player, "bot", g_bot[id]);
         send_json("CS16_PLAYER", player);
     }
@@ -174,12 +236,14 @@ public client_putinserver(id) {
     g_bot[id] = bool:is_user_bot(id);
 }
 
-public client_disconnected(id, bool:drop, message[], maxlen) {
+// Xash lacks the AMXX gamedata required for client_disconnected.
+public client_disconnect(id) {
     remove_task(RESPAWN_TASK + id);
     g_levels[id] = 0;
     g_infected[id] = false;
     g_original_team[id] = CS_TEAM_UNASSIGNED;
     g_bot[id] = false;
+    g_bot_kick_pending[id] = false;
 }
 
 public on_ct_win() { copy(g_winner, charsmax(g_winner), "CT"); }

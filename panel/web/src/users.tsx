@@ -1,3 +1,4 @@
+import { watchData } from "./live-data"
 import { useEffect, useState, type FormEvent } from "react"
 import { api, errorMessage, type User } from "./api"
 import { Field } from "./components/layout"
@@ -10,13 +11,10 @@ export function UserManagement() {
   const [error, setError] = useState("")
   const [refresh, setRefresh] = useState(0)
 
+  const [loadError, setLoadError] = useState("")
   useEffect(() => {
-    const controller = new AbortController()
-    api<{ users: User[] }>("/api/users", "GET", undefined, controller.signal)
-      .then(({ users }) => setUsers(users))
-      .catch(error => { if (!controller.signal.aborted) setError(errorMessage(error)) })
-    return () => controller.abort()
-  }, [refresh])
+    if (!busy) return watchData<{ users: User[] }>("/api/users", data => setUsers(data.users), setLoadError)
+  }, [refresh, busy])
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -40,41 +38,19 @@ export function UserManagement() {
     }
   }
 
-  async function update(user: User) {
-    setBusy(true)
-    setFeedback("")
-    setError("")
-    try {
-      const { user: updated } = await api<{ user: User }>(
-        `/api/users/${encodeURIComponent(String(user.id))}/game-admin`,
-        "PUT", { gameAdmin: !user.gameAdmin },
-      )
-      setUsers(current => current?.map(account => account.id === updated.id ? updated : account))
-      setFeedback(updated.gameAdmin ? `Права выданы: ${updated.name}.` : `Права отозваны: ${updated.name}.`)
-    } catch (error) {
-      setError(errorMessage(error))
-    } finally {
-      setBusy(false)
-    }
-  }
-
   return <section className="section" id="users">
     <h2>Пользователи</h2>
-    <p className="muted">Игровой администратор открывает комнату из панели, затем вводит /admin в чате игры.</p>
+    <p className="muted">Игровые права выдаются в комнате, в списке подключённых игроков.</p>
     {users && <ul className="record-list">{users.map(user => (
       <li key={user.id}>
         <div>
           <strong>{user.name}</strong>
-          <p className="muted">{user.owner ? "Владелец" : user.gameAdmin ? "Игровой администратор" : "Игрок"}</p>
+          <p className="muted">{user.owner ? "Владелец панели" : "Игрок"}</p>
         </div>
-        {!user.owner && <Button variant="outline" type="button" disabled={busy}
-          aria-label={`${user.gameAdmin ? "Отозвать" : "Выдать"} права: ${user.name}`} onClick={() => void update(user)}>
-          {user.gameAdmin ? "Отозвать права" : "Выдать права"}
-        </Button>}
       </li>
     ))}</ul>}
-    {!users && !error && <p role="status">Загрузка пользователей…</p>}
-    {!users && error && <Button type="button" variant="outline" onClick={() => {
+    {!users && !loadError && <p role="status">Загрузка пользователей…</p>}
+    {!users && loadError && <Button type="button" variant="outline" onClick={() => {
       setError("")
       setRefresh(value => value + 1)
     }}>Повторить загрузку</Button>}

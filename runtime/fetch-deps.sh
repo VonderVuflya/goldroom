@@ -27,6 +27,8 @@ fetch "$amxx-base-linux.tar.gz" amxx-base.tar.gz ca8aae6fa1c5fdd9951eb4aaececb4d
 fetch "$amxx-cstrike-linux.tar.gz" amxx-cstrike.tar.gz 22741b6ab71c059d9d674cce49c64a72f588fcd76c3db52e05b133ec28f1414c
 fetch https://github.com/yapb/yapb/releases/download/4.4.957/yapb-4.4.957-linux.tar.xz \
     yapb.tar.xz 8c095ac89b9b2ccc70a66a71d608e1a570b5268c57c6083ced8c06161533a4b1
+fetch https://yapb.jeefo.net/graph/de_dust2x2.graph \
+    de_dust2x2.graph 38173ffcd1b1e4b65f29f767c92b6e6e780037368efbb7f960abfa22ee3a7a9e
 python3 - "$work" <<'PY'
 import gzip
 import lzma
@@ -39,4 +41,4 @@ with lzma.open(root / "yapb.tar.xz", "rb") as source, (root / "yapb.tar.gz").ope
     with gzip.GzipFile(filename="", fileobj=file, mode="wb", mtime=0) as target:
         copyfileobj(source, target)
 PY
-mv "$work/amxx-base.tar.gz" "$work/amxx-cstrike.tar.gz" "$work/yapb.tar.gz" .
+mv "$work/amxx-base.tar.gz" "$work/amxx-cstrike.tar.gz" "$work/yapb.tar.gz" "$work/de_dust2x2.graph" .

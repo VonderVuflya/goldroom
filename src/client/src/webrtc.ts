@@ -8,6 +8,11 @@ export class Xash3DWebRTC extends Xash3D {
   private peer?: RTCPeerConnection;
   private candidates: RTCIceCandidateInit[] = [];
   private wasRemote = false;
+  onDisconnect?: () => void;
+
+  get connected(): boolean {
+    return this.channel?.readyState === 'open' && this.ws?.readyState === WebSocket.OPEN;
+  }
 
   constructor(opts: Xash3DOptions = {}) {
     // Keep the memory limits of the bundled Emscripten runtime, in 64 KiB pages.
@@ -25,8 +30,12 @@ export class Xash3DWebRTC extends Xash3D {
     bindLiveHeap(this.em!, this.memory);
   }
 
-  private initConnection(onReady: () => void) {
+  private initConnection(onReady: () => void, onDisconnect: () => void) {
     this.peer = new RTCPeerConnection();
+    const peer = this.peer;
+    peer.onconnectionstatechange = () => {
+      if (peer.connectionState === 'failed' || peer.connectionState === 'closed') onDisconnect();
+    };
     this.peer.onicecandidate = (e) => {
       if (!e.candidate) {
         return;
@@ -52,6 +61,7 @@ export class Xash3DWebRTC extends Xash3D {
     };
     let channelsCount = 0;
     this.peer.ondatachannel = (e) => {
+      e.channel.onclose = onDisconnect;
       if (e.channel.label === 'write') {
         e.channel.onmessage = (ee) => {
           const packet: Packet = {
@@ -92,7 +102,7 @@ export class Xash3DWebRTC extends Xash3D {
   }
 
   async connect(url: URL): Promise<void> {
-    if (this.channel?.readyState === 'open') return;
+    if (this.connected) return;
     this.peer?.close();
     this.ws?.close();
     this.channel = undefined;
@@ -103,7 +113,13 @@ export class Xash3DWebRTC extends Xash3D {
 
     return new Promise<void>((resolve, reject) => {
       let settled = false;
+      let ready = false;
       const fail = (error: Error) => {
+        if (this.ws !== ws) return;
+        if (ready) {
+          ready = false;
+          this.onDisconnect?.();
+        }
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
@@ -119,9 +135,10 @@ export class Xash3DWebRTC extends Xash3D {
           this.initConnection(() => {
             if (settled) return;
             settled = true;
+            ready = true;
             clearTimeout(timeout);
             resolve();
-          });
+          }, () => fail(new Error('Game room connection closed.')));
         } catch {
           fail(new Error('Could not initialize the game room connection.'));
         }

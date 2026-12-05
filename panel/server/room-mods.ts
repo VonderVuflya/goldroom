@@ -1,23 +1,29 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import catalog from '../../runtime/mod-catalog.json';
 import { desired, dir, modeName, readJson, saveDesired } from './storage';
 
+type Link = { label: string; url: string };
 type Definition = {
   id: string;
   name: string;
   description: string;
   protectedReason?: string;
+  infoLink?: Link;
 };
 type Plugin = Definition & {
   file: string;
+  sourceLink?: Link;
   defaultInstalled?: boolean;
   defaultEnabled?: boolean;
 };
 type Action = 'install' | 'enable' | 'disable' | 'uninstall';
 const gameplay: Definition[] = catalog.modes;
-const plugins: Plugin[] = catalog.plugins;
+const plugins: Plugin[] = catalog.plugins.map(({ package: archive, ...entry }) => ({
+  ...entry,
+  sourceLink: archive === 'base' || archive === 'cstrike' ? catalog.packages[archive] : undefined,
+}));
 const actions = new Set<Action>(['install', 'enable', 'disable', 'uninstall']);
 const maxUpload = 1024 * 1024;
 const maxUploads = 16;
@@ -73,11 +79,30 @@ function uploadedPlugin(file: string): Plugin | undefined {
   };
 }
 
+function httpSourceUrl(value: string) {
+  if (!/^https?:\/\/[^/?#\\\s]+/i.test(value)) return;
+  const url = URL.parse(value);
+  if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+      url.username || url.password) return;
+  return url.href;
+}
+
+function readUploadedSource(path: string) {
+  try {
+    const url = httpSourceUrl(readFileSync(path, 'utf8'));
+    if (url) return { label: 'Первоисточник файла', url };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
 function uploadedPlugins(id: string) {
   try {
     return readdirSync(packageDir(id), { withFileTypes: true }).flatMap((entry) => {
       const plugin = entry.isFile() && uploadedPlugin(entry.name);
-      return plugin ? [plugin] : [];
+      if (!plugin) return [];
+      plugin.sourceLink = readUploadedSource(join(packageDir(id), plugin.file + '.url'));
+      return [plugin];
     });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
@@ -137,6 +162,7 @@ export function roomModCatalog(id: string, rights = noRights) {
     return {
       id: entry.id, name: entry.name, description: entry.description, kind: 'plugin' as const,
       source: isUpload ? 'upload' : entry.protectedReason ? 'system' : 'catalog',
+      sourceLink: entry.sourceLink, infoLink: entry.infoLink,
       installed, enabled, active, protectedReason: entry.protectedReason ?? null,
       actions: rights.manage && !entry.protectedReason && (!isUpload || rights.upload)
         ? availableActions(installed, enabled, isUpload) : [],
@@ -149,7 +175,7 @@ export function roomModCatalog(id: string, rights = noRights) {
   const mods = [...modes, ...pluginRows];
   const roundHud = pluginRows.find((entry) => entry.id === 'roundHud')!;
   return {
-    mods, restartRequired: mods.some((entry) => entry.restartRequired),
+    mods, communityLinks: catalog.communityLinks, restartRequired: mods.some((entry) => entry.restartRequired),
     canUpload: rights.upload, canRestart: rights.manage, desiredMode, activeMode,
     gameplay: gameplay.map(({ name, description }) => ({ name, description })),
     visuals: [{ id: roundHud.id, name: roundHud.name, description: roundHud.description,
@@ -178,7 +204,11 @@ export function changeRoomMod(id: string, mod: unknown, action: unknown, rights:
   saveMods(id, d, mode, entries);
   if (entry.source === 'upload' && action === 'uninstall') {
     const file = uploadedPlugins(id).find((plugin) => plugin.id === mod)?.file;
-    if (file) rmSync(join(packageDir(id), file), { force: true });
+    if (file) {
+      const path = join(packageDir(id), file);
+      rmSync(path, { force: true });
+      rmSync(path + '.url', { force: true });
+    }
   }
   return roomModCatalog(id, rights);
 }
@@ -229,12 +259,19 @@ async function boundedMultipart(req: Request) {
       headers: { 'Content-Type': contentType },
     }).formData();
     const parts = [...form];
-    const file = parts[0]?.[1];
-    if (parts.length !== 1 || parts[0][0] !== 'file' || !(file instanceof File) ||
+    const file = form.get('file');
+    if (form.getAll('file').length !== 1 || !(file instanceof File) ||
         !uploadName.test(file.name))
       return fail(400, 'Выбери один .amxx с именем до 32 латинских букв, цифр, дефисов или подчёркиваний.');
     if (file.size > maxUpload) return fail(413, 'Максимальный размер плагина — 1 МиБ.');
-    return file;
+    const source = form.get('sourceUrl');
+    if (form.getAll('sourceUrl').length > 1 || parts.some(([key]) => key !== 'file' && key !== 'sourceUrl') ||
+        (source !== null && typeof source !== 'string'))
+      return fail(400, 'Укажи одну ссылку на первоисточник.');
+    const value = source?.trim();
+    const sourceUrl = value ? httpSourceUrl(value) : undefined;
+    if (value && !sourceUrl) return fail(400, 'Укажи HTTP(S)-ссылку без логина и пароля.');
+    return { file, sourceUrl };
   } catch (error) {
     if (error instanceof Response) throw error;
     return fail(400, 'Не удалось прочитать файл .amxx.');
@@ -269,7 +306,7 @@ function validateAmxx(bytes: Buffer) {
 
 export async function uploadRoomMod(id: string, req: Request, rights: Rights) {
   if (!rights.upload) return fail(403, 'Загрузка плагинов доступна владельцу платформы.');
-  const file = await boundedMultipart(req);
+  const { file, sourceUrl } = await boundedMultipart(req);
   // Check only the package envelope. The room process is the only AMXX loader.
   const bytes = Buffer.from(await file.arrayBuffer());
   validateAmxx(bytes);
@@ -283,9 +320,14 @@ export async function uploadRoomMod(id: string, req: Request, rights: Rights) {
   mkdirSync(folder, { mode: 0o700, recursive: true });
   const prefix = 'u' + randomUUID().replaceAll('-', '');
   const temp = join(folder, '.' + prefix);
+  const path = join(folder, prefix + '_' + name);
   try {
     writeFileSync(temp, bytes, { mode: 0o600, flag: 'wx' });
-    renameSync(temp, join(folder, prefix + '_' + name));
+    if (sourceUrl) writeFileSync(path + '.url', sourceUrl, { mode: 0o600, flag: 'wx' });
+    renameSync(temp, path);
+  } catch (error) {
+    if (sourceUrl) rmSync(path + '.url', { force: true });
+    throw error;
   } finally {
     rmSync(temp, { force: true });
   }

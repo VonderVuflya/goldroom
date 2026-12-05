@@ -167,3 +167,12 @@ details[open] > * + * { margin-top: 12px; }
   .header { flex-wrap: wrap; }
   .two-cols { grid-template-columns: 1fr; }
 }
+
+.game-admin-badge {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-inline-start: .45em;
+  color: #4ade80;
+  vertical-align: -.1em;
+}

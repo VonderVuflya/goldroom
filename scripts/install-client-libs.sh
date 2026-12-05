@@ -22,5 +22,4 @@ install_lib() {
 }
 
 install_lib client_emscripten_wasm32 wasm
-install_lib menu_emscripten_wasm32 wasm
 install_lib cs_emscripten_wasm32 so

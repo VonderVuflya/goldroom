@@ -1,3 +1,4 @@
+import { watchData } from "./live-data"
 import { useEffect, useState, type FormEvent } from "react"
 import { createRoot } from "react-dom/client"
 import { ArrowLeft, Plus, Puzzle } from "lucide-react"
@@ -56,13 +57,10 @@ function Lobby({ user, open, onUser }: { user: User; open: (id: string) => void;
   const [loadError, setLoadError] = useState("")
   const [feedback, setFeedback] = useState("")
   const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    const controller = new AbortController()
-    api<{ rooms: Room[], canHost: boolean }>("/api/rooms", "GET", undefined, controller.signal)
-      .then(({ rooms, canHost }) => { setRooms(rooms ?? []); setCanHost(canHost) })
-      .catch(error => { if (!controller.signal.aborted) setLoadError(errorMessage(error)) })
-    return () => controller.abort()
-  }, [])
+  const [retry, setRetry] = useState(0)
+  useEffect(() => watchData<{ rooms: Room[], canHost: boolean }>(
+    "/api/rooms", result => { setRooms(result.rooms); setCanHost(result.canHost) }, setLoadError,
+  ), [retry])
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -110,12 +108,18 @@ function Lobby({ user, open, onUser }: { user: User; open: (id: string) => void;
       <Header subtitle="Counter-Strike 1.6" />
       <section className="section">
         <h2>Игровые комнаты</h2>
-        {loadError && <p role="alert">{loadError} <Button size="small" variant="outline" onClick={() => location.reload()}>Повторить</Button></p>}
+        {loadError && <p role="alert">{loadError} <Button size="small" variant="outline" onClick={() => setRetry(value => value + 1)}>Повторить</Button></p>}
         {!rooms && !loadError && <p role="status">Загрузка комнат…</p>}
         {!!rooms && !rooms.length && <p className="muted">Доступных комнат пока нет.</p>}
         {!!rooms?.length && <ul className="record-list">{rooms.map(room => (
           <li key={room.id}>
-            <div><strong>{room.name}</strong><p className="muted">{room.map} / {room.mode}</p></div>
+            <div>
+              <strong>{room.name}</strong>
+              <p className="muted">{room.map} / {room.mode}</p>
+              <p className="muted">{room.online
+                ? `Игроки: ${room.humans} · Боты: ${room.bots} · Мест: ${room.maxPlayers}`
+                : "Сервер остановлен"}</p>
+            </div>
             <div className="actions room-links">
               <Button variant="outline" onClick={() => open(String(room.id))}>Открыть</Button>
               <Button asChild variant="outline">
@@ -157,14 +161,15 @@ function App() {
   const [error, setError] = useState("")
   const [loggingOut, setLoggingOut] = useState(false)
   const [roomId, setRoomId] = useState(() => new URLSearchParams(location.search).get("room"))
+  const [retry, setRetry] = useState(0)
+  const signedIn = !!user
+  useEffect(() => watchData<{ user: User | null }>("/api/me", ({ user: current }) => {
+    setUser(current)
+  }, setError, undefined, signedIn ? 10_000 : 30_000), [retry, signedIn])
   useEffect(() => {
-    const controller = new AbortController()
-    api<{ user: User | null }>("/api/me", "GET", undefined, controller.signal)
-      .then(({ user }) => setUser(user))
-      .catch(error => { if (!controller.signal.aborted) setError(errorMessage(error)) })
     function restore() { setRoomId(new URLSearchParams(location.search).get("room")) }
     window.addEventListener("popstate", restore)
-    return () => { controller.abort(); window.removeEventListener("popstate", restore) }
+    return () => window.removeEventListener("popstate", restore)
   }, [])
 
   function navigate(id: string | null) {
@@ -199,7 +204,7 @@ function App() {
           <Button variant="outline" size="small" onClick={logout} disabled={loggingOut}>Выйти</Button>
         </nav>
       )}
-      {error && <p className="notice" role="alert">{error} {user === undefined && <Button size="small" variant="outline" onClick={() => location.reload()}>Повторить</Button>}</p>}
+      {error && <p className="notice" role="alert">{error} {user === undefined && <Button size="small" variant="outline" onClick={() => setRetry(value => value + 1)}>Повторить</Button>}</p>}
       {user === undefined && !error && <Card><p role="status">Загрузка панели…</p></Card>}
       {user === null && <Auth onLogin={setUser} />}
       {user && (roomId

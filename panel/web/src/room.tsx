@@ -1,12 +1,15 @@
+import { watchData } from "./live-data"
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Clipboard, Link2, Map as MapIcon, Play, Puzzle, RotateCcw, Square, Upload } from "lucide-react"
 import { api, errorMessage, mapName, roomPath, type RecordEntry, type RoomView, type Settings, type User } from "./api"
 import { Field, Header } from "./components/layout"
+import { GameAdminBadge, GameAdminButton } from "./game-admin"
 import { RoomMapCatalog } from "./room-content"
 import { RoomModManager, roomModsAnchor } from "./room-mods"
 import { Button, Card, Checkbox, Input, NativeSelect, Slider } from "./components/ui/primitives"
 
 const localArtwork: Record<string, string> = { de_dust2: "/maps/de_dust2.jpg" }
+const capacityOptions = Array.from({ length: 29 }, (_, index) => index + 4)
 const recordLabels: Record<string, string> = {
   name: "Имя", player: "Игрок", playerName: "Игрок", map: "Карта", mode: "Режим",
   startedAt: "Начало", endedAt: "Окончание", finishedAt: "Окончание",
@@ -82,27 +85,12 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
   const [notice, setNotice] = useState("")
   const [invite, setInvite] = useState("")
   const [botTeam, setBotTeam] = useState("CT")
+  const [slotDraft, setSlotDraft] = useState<{ maxPlayers?: number; autoBots?: boolean }>({})
   const [consoleOpen, setConsoleOpen] = useState(false)
   const [artError, setArtError] = useState("")
   useEffect(() => {
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
-    async function read() {
-      try {
-        const data = await api<RoomView>(path, "GET", undefined, controller.signal)
-        if (!controller.signal.aborted) {
-          setView(data)
-          setLoadError("")
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) setLoadError(errorMessage(error))
-      } finally {
-        if (!controller.signal.aborted) timer = setTimeout(read, 5000)
-      }
-    }
-    void read()
-    return () => { controller.abort(); clearTimeout(timer) }
-  }, [path, refresh])
+    if (!busy) return watchData<RoomView>(path, setView, setLoadError)
+  }, [path, refresh, busy])
 
   async function mutate<T>(action: string, success: string, body?: object, onSuccess?: (result: T) => void) {
     setBusy(action)
@@ -139,11 +127,22 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
 
   const { room, state, maps, playUrl, history, leaders } = view
   const canManage = String(room.ownerId) === String(user.id)
+  const canManageGameRoles = canManage || user.owner
   const settings = { ...state.settings, ...draft }
   const dirty = Object.keys(draft).length > 0 || !!password
   const map = state.map || room.map
   const mode = state.mode || room.mode
   const players = state.players ?? []
+  const humans = players.filter(player => !player.bot)
+  const bots = players.filter(player => player.bot)
+  const maxPlayers = slotDraft.maxPlayers ?? state.desiredMaxPlayers
+  const autoBots = slotDraft.autoBots ?? state.bots.desiredAuto
+  const slotsChanged = maxPlayers !== state.desiredMaxPlayers || autoBots !== state.bots.desiredAuto
+  const capacityChanged = maxPlayers !== state.desiredMaxPlayers
+  const slotsPending = state.online && state.maxPlayers !== state.desiredMaxPlayers
+  const autoPending = state.bots.auto !== null && state.bots.desiredAuto !== state.bots.auto
+  const canAddBot = !busy && state.bots.status === "ready" && !slotsPending && !autoPending &&
+    state.bots.auto === false && players.length < state.maxPlayers
   const inviteUrl = invite ? new URL(invite, location.origin).href : ""
   const listedMap = view.content?.map
   const preparingMap = listedMap && ["preparing", "incomplete"].includes(listedMap.status) ? listedMap.id : null
@@ -185,7 +184,7 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
       </Header>
       {loadError && <p className="notice" role="alert">Не удалось обновить комнату. {loadError}</p>}
       <dl className="stats">
-        <div><dt>Игроки</dt><dd className="player-count">{players.length}/{state.maxPlayers}</dd></div>
+        <div><dt>Занято мест</dt><dd className="player-count">{players.length}/{state.maxPlayers}</dd></div>
         <div><dt>Карта</dt><dd>{map || "—"}</dd></div>
         <div><dt>Режим</dt><dd>{mode || "—"}</dd></div>
       </dl>
@@ -222,23 +221,68 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
           {canManage && <div className="actions"><Button disabled={!dirty || !!busy}>Сохранить настройки</Button></div>}
         </form>
       </section>
-      <section className="section">
+      <section className="section stack">
         <h2>Подключённые игроки</h2>
-        {players.length ? (
+        <h3>Люди ({humans.length})</h3>
+        {humans.length ? (
           <div className="table-scroll"><table>
-            <thead><tr><th scope="col">Игрок</th><th scope="col">Команда</th><th scope="col">Пинг</th>{canManage && <th scope="col" aria-label="Действия" />}</tr></thead>
-            <tbody>{players.map(player => (
-              <tr key={player.id}>
-                <td>{player.name}</td>
+            <thead><tr><th scope="col">Игрок</th><th scope="col">Команда</th><th scope="col">Пинг</th>{canManageGameRoles && <th scope="col" aria-label="Действия" />}</tr></thead>
+            <tbody>{humans.map(player => (
+              <tr key={player.connectionId ?? player.id}>
+                <td>{player.name} <GameAdminBadge player={player} /></td>
                 <td><span className={player.team === "CT" ? "team-ct" : player.team === "T" ? "team-t" : ""}>{player.team}</span></td>
                 <td>{player.ping} мс</td>
-                {canManage && <td className="row-action"><Button variant="outline" size="small" disabled={!!busy} aria-label={`Исключить ${player.name}`} onClick={() => {
-                  if (window.confirm(`Исключить игрока ${player.name}?`)) void mutate("kick", "Игрок исключён", { id: player.id })
-                }}>Исключить</Button></td>}
+                {canManageGameRoles && <td className="row-action">
+                  <GameAdminButton player={player} roomId={room.id} />{" "}
+                  {canManage && <Button variant="outline" size="small" disabled={!!busy} aria-label={`Исключить ${player.name}`} onClick={() => {
+                    if (window.confirm(`Исключить игрока ${player.name}?`)) void mutate("kick", "Запрос на исключение игрока отправлен", { id: player.id })
+                  }}>Исключить</Button>}
+                </td>}
               </tr>
             ))}</tbody>
           </table></div>
         ) : <p className="muted">Подключённых игроков нет</p>}
+        <h3>Боты ({bots.length})</h3>
+        {bots.length ? <div className="table-scroll"><table>
+          <thead><tr><th scope="col">Бот</th><th scope="col">Команда</th>{canManage && <th scope="col" aria-label="Действия" />}</tr></thead>
+          <tbody>{bots.map(bot => <tr key={`${state.instanceId}:${bot.id}`}>
+            <td>{bot.name}</td>
+            <td><span className={bot.team === "CT" ? "team-ct" : bot.team === "T" ? "team-t" : ""}>{bot.team}</span></td>
+            {canManage && <td className="row-action">
+              <Button variant="outline" size="small" disabled={!!busy || !state.instanceId} aria-label={`Исключить бота ${bot.name}`} onClick={() => {
+                if (window.confirm(`Исключить бота ${bot.name}?`)) void mutate("botkick", "Запрос на исключение бота отправлен", { id: bot.id, instanceId: state.instanceId })
+              }}>Исключить</Button>
+            </td>}
+          </tr>)}</tbody>
+        </table></div> : <p className="muted">Ботов в комнате нет</p>}
+        {state.bots.status === "missing_graph" && <p className="notice">Для карты {map} отсутствует граф навигации YaPB.</p>}
+        {state.bots.status === "unavailable" && <p className="notice">YaPB недоступен.</p>}
+        {canManage && <>
+          <form className="stack" onSubmit={event => {
+            event.preventDefault()
+            void mutate("slots", "Настройки мест сохранены", { maxPlayers, autoBots }, () => setSlotDraft({}))
+          }}>
+            <fieldset disabled={!!busy}>
+              <div className="actions">
+                <Field label="Максимум игроков"><NativeSelect value={maxPlayers} onChange={event => setSlotDraft(draft => ({ ...draft, maxPlayers: Number(event.target.value) }))}>
+                  {capacityOptions.map(count => <option key={count} value={count}>{count}</option>)}
+                </NativeSelect></Field>
+              </div>
+              <div className="toggle"><Checkbox id="auto-bots" checked={autoBots} onCheckedChange={value => setSlotDraft(draft => ({ ...draft, autoBots: value === true }))} /><label htmlFor="auto-bots">Заполнять свободные места ботами YaPB</label></div>
+            </fieldset>
+            {state.online && capacityChanged && <p className="muted">Смена лимита перезапустит комнату.</p>}
+            <div className="actions"><Button disabled={!slotsChanged || !!busy}>Сохранить настройки мест</Button></div>
+          </form>
+          {slotsPending && <p className="muted" role="status">Ожидается перезапуск комнаты для лимита {state.desiredMaxPlayers}.</p>}
+          {autoPending && <p className="muted" role="status">Применяется настройка автозаполнения…</p>}
+          {state.bots.auto && state.bots.heldSlots > 0 && <p className="muted">Оставлено мест без ботов: {state.bots.heldSlots}. Автозаполнение этих мест вернётся при смене карты, перезапуске комнаты или повторном включении автозаполнения.</p>}
+          {!state.bots.desiredAuto && <div className="actions">
+            <Field label="Команда бота"><NativeSelect value={botTeam} disabled={!canAddBot} onChange={event => setBotTeam(event.target.value)}>
+              <option value="CT">CT</option><option value="T">T</option><option value="auto">Автовыбор</option>
+            </NativeSelect></Field>
+            <Button variant="outline" disabled={!canAddBot} onClick={() => void mutate("bots", "Запрос на добавление бота отправлен", { team: botTeam })}>Добавить бота</Button>
+          </div>}
+        </>}
       </section>
       {canManage && <section className="section">
         <div className="section-heading"><h2>Команды RCON</h2><Button variant="outline" size="small" onClick={() => void copy(commands)}><Clipboard size={16} /> Копировать</Button></div>
@@ -260,12 +304,6 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
           <Button variant="outline" onClick={() => void copy(inviteUrl)}><Clipboard size={16} /> Копировать</Button>
         </div>}
         {canManage && <>
-          <div className="actions">
-            <Field label="Команда бота"><NativeSelect value={botTeam} onChange={event => setBotTeam(event.target.value)}>
-              <option value="CT">CT</option><option value="T">T</option><option value="auto">Автовыбор</option>
-            </NativeSelect></Field>
-            <Button variant="outline" disabled={!!busy || !state.online} onClick={() => void mutate("bots", "Запрос на добавление бота отправлен", { team: botTeam })}>Добавить бота</Button>
-          </div>
           <form className="actions upload" onSubmit={uploadMap}>
             <Field label="Файл карты"><Input type="file" name="file" accept=".bsp" required disabled={!!busy} /></Field>
             <Button variant="outline" disabled={!!busy}><Upload size={16} /> Загрузить карту</Button>

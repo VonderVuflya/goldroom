@@ -25,6 +25,8 @@ beforeAll(async () => {
   const legacy = new Database(join(tmp, 'db', 'platform.sqlite'));
   legacy.run('CREATE TABLE users(id TEXT PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE NOT NULL,hash TEXT NOT NULL)');
   legacy.run('INSERT INTO users VALUES(?,?,?)', ['legacy-vonder', 'vonder', await Bun.password.hash(ownerPassword)]);
+  legacy.run('CREATE TABLE game_admins(user TEXT PRIMARY KEY REFERENCES users(id))');
+  legacy.run('INSERT INTO game_admins VALUES(?)', ['legacy-vonder']);
   legacy.close();
   const probe = Bun.listen({
     hostname: '127.0.0.1',
@@ -75,7 +77,7 @@ test('only the platform owner creates accounts and their login survives nickname
     password: 'test-password-only',
   });
   expect(a.status).toBe(200);
-  expect((await a.json()).user).toEqual({ id: 'legacy-vonder', name: 'vonder', nickname: 'vonder', owner: true, gameAdmin: true });
+  expect((await a.json()).user).toEqual({ id: 'legacy-vonder', name: 'vonder', nickname: 'vonder', owner: true });
   session = a.headers.get('set-cookie')!.split(';')[0];
   const change = await api('/api/me', 'PATCH', { nickname: 'vonder in game' });
   expect((await change.json()).user.nickname).toBe('vonder in game');
@@ -114,59 +116,124 @@ test('only the platform owner creates accounts and their login survives nickname
     ).status,
   ).toBe(404);
 });
-test('one-use tickets bind a live player to an account and follow grants and session expiry', async () => {
-  const path = '/api/rooms/' + id + '/play';
+test('game rights follow a confirmed connection, including guests, and reject old requests', async () => {
   const state = join(tmp, 'rooms', id, 'state.json');
   const instance = 'instance-one';
-  writeFileSync(state, JSON.stringify({ online: true, map: 'de_dust2', instanceId: instance }));
-  const redirect = await api(path, 'GET', undefined, playerSession);
+  const guestId = 'a'.repeat(43), ownerId = 'b'.repeat(43), replacementId = 'c'.repeat(43);
+  const writeState = (...ids: string[]) => writeFileSync(state, JSON.stringify({
+    online: true, map: 'de_dust2', instanceId: instance,
+    players: ids.map((connectionId, index) => ({ id: index + 1, name: 'same name', bot: false, connectionId })),
+  }));
+  writeState(guestId, ownerId);
+  const redirect = await api('/api/rooms/' + id + '/play');
   expect(redirect.status).toBe(302);
   const url = new URL(redirect.headers.get('location')!);
-  expect(url.searchParams.has('auth')).toBe(false);
   const code = new URLSearchParams(url.hash.slice(1)).get('auth');
   const game = '/public/game/' + url.pathname.split('/')[2];
   const activation = await api(game + '/activate', 'POST', { code }, '');
   expect(activation.status).toBe(200);
   const { id: accountId, nickname } = await activation.json();
-  expect(nickname).toBe('other');
+  expect(nickname).toBe('vonder in game');
   expect((await api(game + '/activate', 'POST', { code }, '')).status).toBe(401);
-  expect((await api(game + '/ticket', 'POST', undefined, playerSession)).status).toBe(401);
   const setCookie = activation.headers.get('set-cookie')!;
   expect(setCookie).toContain('HttpOnly; SameSite=Strict;');
   const gameCookie = setCookie.split(';')[0];
-  expect((await api(game + '/ticket', 'POST', { id: 'legacy-vonder' }, gameCookie)).status).toBe(401);
-  const ticket = await api(game + '/ticket', 'POST', { id: accountId }, gameCookie);
-  expect(ticket.status).toBe(200);
-  const { ticket: secret } = await ticket.json();
-  const digest = createHash('sha256').update(secret).digest('hex');
-  const sync = async (action: string, instanceId = instance, room = id) => {
-    const res = await fetch('http://localhost/' + action, {
+  expect((await api(game + '/ticket', 'POST', { id: 'incorrect' }, gameCookie)).status).toBe(401);
+  const issue = async (id: string | null, cookie = '') => {
+    const response = await api(game + '/ticket', 'POST', { id }, cookie);
+    expect(response.status).toBe(200);
+    return await response.json();
+  };
+  const guest = await issue(null);
+  const owner = await issue(accountId, gameCookie);
+  const digest = (secret: string) => createHash('sha256').update(secret).digest('hex');
+  const role = async (roleToken: string) => (await (await api(game + '/role', 'POST', { token: roleToken }, '')).json()).gameAdmin;
+  type Connection = { id: string; ticketDigest?: string; roleDigest?: string; applied?: { revision: string; gameAdmin: boolean } };
+  const sync = async (connections: Connection[], instanceId = instance) => {
+    const response = await fetch('http://localhost/sync', {
       unix: join(tmp, 'rooms', '.game-auth.sock'),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ room, instance: instanceId, digests: [digest] }),
+      body: JSON.stringify({ room: id, instance: instanceId, connections }),
     });
-    expect(res.status).toBe(200);
-    return (await res.json()).roles;
+    expect(response.status).toBe(200);
+    return (await response.json()).connections;
   };
-  expect(await sync('roles')).toEqual([null]);
-  expect(await sync('claim', 'wrong-instance')).toEqual([null]);
-  expect(await sync('claim', instance, 'wrong-room')).toEqual([null]);
-  expect(await sync('claim')).toEqual([false]);
-  expect(await sync('claim')).toEqual([null]);
-  expect(await sync('roles')).toEqual([false]);
-  const { user } = await (await api('/api/me', 'GET', undefined, playerSession)).json();
-  const permissions = '/api/users/' + user.id + '/game-admin';
-  expect((await api(permissions, 'PUT', { gameAdmin: true }, playerSession)).status).toBe(403);
-  expect((await api(permissions, 'PUT', { gameAdmin: true })).status).toBe(200);
-  expect(await sync('roles')).toEqual([true]);
-  expect((await api(permissions, 'PUT', { gameAdmin: false })).status).toBe(200);
-  expect(await sync('roles')).toEqual([false]);
-  expect((await api('/api/logout', 'POST', undefined, playerSession)).status).toBe(200);
-  expect(await sync('roles')).toEqual([null]);
-  expect((await api(game + '/ticket', 'POST', { id: accountId }, gameCookie)).status).toBe(401);
-  const publicLink = await api('/public/play', 'GET', undefined, '');
-  expect(publicLink.headers.get('location')).not.toContain('auth=');
+  const guestConnection: Connection = { id: guestId, ticketDigest: digest(guest.ticket) };
+  const ownerConnection: Connection = { id: ownerId, ticketDigest: digest(owner.ticket) };
+  const [outside] = await sync([guestConnection], 'wrong-instance');
+  expect(outside.roleDigest).toBeNull();
+  const [initial, initialOwner] = await sync([guestConnection, ownerConnection]);
+  expect(initial.gameAdmin).toBe(false);
+  expect(initialOwner.gameAdmin).toBe(false);
+  guestConnection.roleDigest = initial.roleDigest;
+  ownerConnection.roleDigest = initialOwner.roleDigest;
+  const path = '/api/rooms/' + id + '/gameadmin';
+  const update = (connectionId: string, roleRevision: string, gameAdmin: boolean, auth = session) =>
+    api(path, 'PUT', { connectionId, roleRevision, gameAdmin }, auth);
+  expect((await update(guestId, initial.revision, true, playerSession)).status).toBe(403);
+  expect((await update(guestId, initial.revision, true)).status).toBe(202);
+  const [granted] = await sync([guestConnection, ownerConnection]);
+  expect(granted.gameAdmin).toBe(true);
+  expect(await role(guest.roleToken)).toBe(false);
+  guestConnection.applied = { revision: granted.revision, gameAdmin: true };
+  await sync([guestConnection, ownerConnection]);
+  expect(await role(guest.roleToken)).toBe(true);
+  expect(await role(guest.ticket)).toBe(false);
+  expect(await role(owner.roleToken)).toBe(false);
+  const view = await (await api('/api/rooms/' + id)).json();
+  expect(view.state.players[0]).toMatchObject({ connectionId: guestId, gameAdmin: true, rolePending: false });
+  expect(JSON.stringify(view)).not.toContain(granted.roleDigest);
+  expect((await update(guestId, granted.revision, false)).status).toBe(202);
+  expect(await role(guest.roleToken)).toBe(false);
+  expect((await update(guestId, initial.revision, true)).status).toBe(409);
+  writeState(replacementId, ownerId);
+  const [replacement] = await sync([{ id: replacementId, ticketDigest: digest(guest.ticket) }, ownerConnection]);
+  expect(replacement.roleDigest).toBeNull();
+  expect(replacement.gameAdmin).toBe(false);
+  expect((await update(guestId, granted.revision, true)).status).toBe(409);
+  expect(await role(guest.roleToken)).toBe(false);
+  expect((await api('/api/users/' + accountId + '/game-admin', 'PUT', { gameAdmin: true })).status).toBe(404);
+});
+test('room slots and bot controls preserve legacy settings and validate the roster', async () => {
+  const url = '/api/rooms/' + id;
+  const desiredPath = join(tmp, 'rooms', id, 'desired.json');
+  const statePath = join(tmp, 'rooms', id, 'state.json');
+  const before = JSON.parse(readFileSync(desiredPath, 'utf8'));
+  const instanceId = 'room-instance';
+  const player = { id: 1, name: 'Human', team: 'CT', ping: 8, bot: false };
+  const bot = { id: 2, name: 'YaPB', team: 'T', ping: 0, bot: true };
+  try {
+    expect((await (await api(url)).json()).state.desiredMaxPlayers).toBe(before.maxPlayers);
+    expect((await api(url + '/slots', 'POST', { maxPlayers: 33, autoBots: true })).status).toBe(400);
+    expect((await api(url + '/slots', 'POST', { maxPlayers: 3, autoBots: true })).status).toBe(400);
+    expect((await api(url + '/slots', 'POST', { maxPlayers: 10, autoBots: true }, playerSession)).status).toBe(404);
+    expect((await api(url + '/slots', 'POST', { maxPlayers: 10, autoBots: true })).status).toBe(200);
+    expect(JSON.parse(readFileSync(desiredPath, 'utf8'))).toEqual({ ...before, maxPlayers: 10, autoBots: true });
+    writeFileSync(statePath, JSON.stringify({ online: true, instanceId, map: 'de_dust2', maxPlayers: 14,
+      players: [player, bot], bots: { auto: true, status: 'ready', heldSlots: 0 } }));
+    const state = (await (await api(url)).json()).state;
+    expect(state.maxPlayers).toBe(14);
+    expect(state.desiredMaxPlayers).toBe(10);
+    expect(state.bots.auto).toBe(true);
+    expect((await api(url + '/kick', 'POST', { id: bot.id })).status).toBe(409);
+    expect((await api(url + '/botkick', 'POST', { id: player.id, instanceId })).status).toBe(409);
+    expect((await api(url + '/botkick', 'POST', { id: bot.id, instanceId: 'stale' })).status).toBe(409);
+    expect((await api(url + '/bots', 'POST', { team: 'ct' })).status).toBe(409);
+    expect((await api(url + '/slots', 'POST', { maxPlayers: 14, autoBots: false })).status).toBe(200);
+    writeFileSync(statePath, JSON.stringify({ online: true, instanceId, map: 'de_dust2x2',
+      bots: { auto: false, status: 'missing_graph', heldSlots: 0 } }));
+    const missing = await api(url + '/bots', 'POST', { team: 'ct' });
+    expect(missing.status).toBe(409);
+    expect(await missing.text()).toContain('граф');
+    writeFileSync(desiredPath, JSON.stringify({ ...before, maxPlayers: 2 }));
+    expect((await (await api(url)).json()).state.desiredMaxPlayers).toBe(4);
+    expect((await api(url + '/slots', 'POST', { maxPlayers: 4, autoBots: true })).status).toBe(200);
+    expect(JSON.parse(readFileSync(desiredPath, 'utf8')).maxPlayers).toBe(2);
+  } finally {
+    writeFileSync(desiredPath, JSON.stringify(before));
+    rmSync(statePath, { force: true });
+  }
 });
 test('settings persistence, modes and invitations', async () => {
   const url = '/api/rooms/' + id;
@@ -340,10 +407,11 @@ test('uploaded plugins are owner-only, bounded and stored only in their room', a
   bytes.writeUInt32LE(64, 12);
   bytes.writeUInt32LE(128, 16);
   bytes.writeUInt32LE(24, 20);
-  async function upload(name: string, data = bytes, auth = session, duplicate = false) {
+  async function upload(name: string, data = bytes, auth = session, duplicate = false, sourceUrl?: string) {
     const form = new FormData();
     form.append('file', new File([data], name));
     if (duplicate) form.append('file', new File([data], name));
+    if (sourceUrl !== undefined) form.append('sourceUrl', sourceUrl);
     return fetch(base + path + '/upload', {
       method: 'POST', headers: { Origin: base, Cookie: auth }, body: form,
     });
@@ -353,12 +421,24 @@ test('uploaded plugins are owner-only, bounded and stored only in their room', a
   expect((await upload('bad.amxx', Buffer.from('not AMXX'))).status).toBe(400);
   expect((await upload('bad.amxx', Buffer.alloc(1024 * 1024 + 1))).status).toBe(413);
   expect((await upload('bad.amxx', bytes, session, true)).status).toBe(400);
-  const created = await upload('Demo.amxx');
+  for (const invalid of ['javascript:alert(1)', '/plugin', 'https://user:pass@example.com/plugin']) {
+    expect((await upload('bad.amxx', bytes, session, false, invalid)).status).toBe(400);
+  }
+  const sourceUrl = 'https://example.invalid/plugin?version=1#files';
+  const created = await upload('Demo.amxx', bytes, session, false, sourceUrl);
   expect(created.status).toBe(201);
   const uploaded = (await created.json()).mods.find((m: any) => m.source === 'upload');
   expect(uploaded).toMatchObject({ name: 'Demo.amxx', enabled: false, installed: true });
   expect((await upload('demo.amxx')).status).toBe(409);
-  const storedPath = join(packages, readdirSync(packages)[0]);
+  const storedPath = join(packages, readdirSync(packages).find(file => file.endsWith('.amxx'))!);
+  expect(uploaded.sourceLink).toEqual({ label: 'Первоисточник файла', url: sourceUrl });
+  expect((await (await api(path)).json()).mods.find((m: any) => m.id === uploaded.id)
+    .sourceLink).toEqual(uploaded.sourceLink);
+  const legacy = await upload('Legacy.amxx');
+  expect(legacy.status).toBe(201);
+  const legacyMod = (await legacy.json()).mods.find((m: any) => m.name === 'Legacy.amxx');
+  expect(legacyMod.sourceLink).toBeUndefined();
+  expect((await api(path, 'POST', { mod: legacyMod.id, action: 'uninstall' })).status).toBe(200);
   expect(readFileSync(storedPath)).toEqual(bytes);
   const other = await (await api('/api/rooms', 'POST', {
     name: 'Other room', mode: 'Classic', map: 'de_dust2',

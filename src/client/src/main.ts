@@ -1,10 +1,10 @@
 import { getRoomUrls, readLiveRoom, roomChanged, type LiveRoom } from './assets';
 import { readRoomPassword, sanitizePlayerName } from './commands';
-import { createEngine } from './engine';
+import { createEngine, type GoldroomUI } from './engine';
 import { gameAuth } from './game-auth';
 import { installGameMenu } from './game-menu';
 import { getGameFiles } from './gamefiles';
-import { removeDesktop, updateProgress, updateStatus } from './desktop';
+import { showDesktop, updateProgress, updateStatus } from './desktop';
 import { cachePlayerName, getPlayerName, setPlayerName } from './player';
 import type { Xash3DWebRTC } from './webrtc';
 
@@ -151,43 +151,119 @@ async function watchRoom(previous: LiveRoom, password: string | null): Promise<v
 async function startWithAccount(engine: Xash3DWebRTC, state: LiveRoom | null, password: string | null) {
   playButton.disabled = true;
   try {
-    const ticket = await account.ticket();
-    start(engine, state, password, ticket);
+    const credentials = await account.ticket();
+    start(engine, state, password, credentials);
   } catch (error) {
     updateStatus(error instanceof Error ? error.message : 'Could not sign in to the game.');
     playButton.disabled = false;
   }
 }
 
-function start(engine: Xash3DWebRTC, state: LiveRoom | null, password: string | null, ticket: string | null): void {
+function start(
+  engine: Xash3DWebRTC, state: LiveRoom | null, password: string | null,
+  credentials: Awaited<ReturnType<typeof account.ticket>>,
+): void {
   const playerName = sanitizePlayerName(getPlayerName());
   cachePlayerName(playerName);
-  const enableGameMenu = installGameMenu((command) => engine.Cmd_ExecuteString(command), () => {
+  const nativeUI = engine.em!.Module as GoldroomUI;
+  const menu = installGameMenu((command) => engine.Cmd_ExecuteString(command), nativeUI, () => {
+    finish('Вы вышли из матча.');
     engine.Cmd_ExecuteString('disconnect');
     rejoin(mounted?.map ?? room.map, password, false);
   });
+  let finished = false;
+  let matchActive = false;
+  let roleGeneration = 0;
+  let roleTimer: number | undefined;
+  let joinTimer: number | undefined;
+
+  function showRetry(message: string): void {
+    updateStatus(message);
+    playButton.textContent = 'Retry';
+    playButton.onclick = () => {
+      cachePlayerName(sanitizePlayerName(getPlayerName()));
+      rejoin(mounted?.map ?? room.map, password, false);
+    };
+    playButton.disabled = false;
+  }
+
+  function finish(message: string): void {
+    if (finished) return;
+    finished = true;
+    window.clearTimeout(joinTimer);
+    joinTimer = undefined;
+    updateMatchState(false);
+    window.removeEventListener('beforeunload', promptOnLeave);
+    showRetry(message);
+  }
+
+  async function pollRole(token: string, generation: number): Promise<void> {
+    const admin = await account.role(token).catch(() => false);
+    if (finished || generation !== roleGeneration) return;
+    menu.setAdmin(admin);
+    roleTimer = window.setTimeout(() => void pollRole(token, generation), 1_000);
+  }
+
+  function updateMatchState(active: boolean): void {
+    if (active && finished) return;
+    const wasActive = matchActive;
+    matchActive = active;
+    roleGeneration++;
+    window.clearTimeout(roleTimer);
+    menu.setActive(active);
+    showDesktop(!active);
+    if (active) {
+      window.clearTimeout(joinTimer);
+      joinTimer = undefined;
+      playButton.disabled = true;
+      window.addEventListener('beforeunload', promptOnLeave);
+      if (credentials) void pollRole(credentials.roleToken, roleGeneration);
+    } else if (wasActive && !finished) {
+      window.removeEventListener('beforeunload', promptOnLeave);
+      showRetry('Вы отключены от матча.');
+    }
+  }
+
+  nativeUI.onGoldroomMatchState = (active) => {
+    const failedJoin = !active && joinTimer !== undefined;
+    queueMicrotask(() => {
+      if (failedJoin) finish('Не удалось войти в матч.');
+      else updateMatchState(active);
+    });
+  };
+  engine.onDisconnect = () => finish('Соединение с игровой комнатой потеряно.');
+  if (!engine.connected) {
+    finish('Соединение с игровой комнатой потеряно.');
+    return;
+  }
+  updateStatus('Подключение к матчу…');
 
   // The Emscripten entry point can defer main until its runtime dependencies finish.
-  Object.assign(engine.em!.Module, { postRun: [() => {
-    enableGameMenu();
+  Object.assign(nativeUI, { onAbort: () => finish('Игровой движок остановился.'), postRun: [() => {
+    if (finished) return;
+    menu.init();
     engine.Cmd_ExecuteString('_vgui_menus 0');
     if (!window.matchMedia('(hover: hover)').matches) {
       engine.Cmd_ExecuteString('touch_enable 1');
     }
     engine.Cmd_ExecuteString(`name "${playerName}"`);
     if (password) engine.Cmd_ExecuteString(`password "${password}"`);
-    if (ticket) {
-      engine.Cmd_ExecuteString(`setinfo _cs16 "${ticket}"`);
+    if (credentials) {
+      engine.Cmd_ExecuteString(`setinfo _cs16 "${credentials.ticket}"`);
       // The room consumes the ticket once at sign-on. Clear the client copy
       // after its short validity window, including on an unsuccessful join.
       window.setTimeout(() => engine.Cmd_ExecuteString('setinfo _cs16 ""'), 60_000);
     }
     engine.Cmd_ExecuteString('connect 127.0.0.1:8080');
+    joinTimer = window.setTimeout(() => finish('Не удалось войти в матч.'), 45_000);
   }] });
-  engine.main();
-  removeDesktop();
+  try {
+    engine.main();
+  } catch (error) {
+    console.error('Failed to start game:', error);
+    finish('Не удалось запустить игровой движок.');
+  }
 
-  window.addEventListener('beforeunload', promptOnLeave);
   if (state) void watchRoom(state, password);
 }
 

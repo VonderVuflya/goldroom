@@ -16,3 +16,5 @@ python3 scripts/game-assets.py /path/to/stock/game-assets /path/to/room/game-ass
 ```
 
 The default Dockerfile target builds the patched native server and uses the pinned upstream archive and game modules. See [the engine build](../engine/README.md) to export the native files for room images. To build the browser client locally, extract the image's `/xashds/public/assets` directory, then run `sh scripts/install-client-libs.sh /path/to/extracted/assets src/client/src/client-libs`, `npm ci`, and `npm run build`. `npm test` covers the client and manifest generator.
+
+The browser uses the Goldroom UI side module as Xash's game UI library. The module supplies Xash's interface callbacks and sends match state to the HTML client. The Counter-Strike team selector and AMX Mod X menus use the game client library. When changing the shim or upgrading Xash, regenerate the bundled module with `sh src/client/wasm/build.sh`, then build and check the browser client. The script pins the Xash headers and Emscripten image.

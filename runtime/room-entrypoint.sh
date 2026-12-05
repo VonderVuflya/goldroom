@@ -3,6 +3,15 @@ set -eu
 
 for map in /run/cs16-room/maps/*.bsp; do
     if [ -f "$map" ]; then
+        file=${map##*/}
+        # A stock graph only belongs to the BSP it shipped with. The catalogue's
+        # Dust II 2×2 BSP is the one additional map with a bundled graph.
+        if [ "$file" = de_dust2x2.bsp ]; then
+            echo "e57186338263df664480819f97730f1b2430f5c0ed73461c8dd2e265f7578c43  $map" |
+                sha256sum --status -c || rm -f cstrike/addons/yapb/data/graph/de_dust2x2.graph
+        elif ! cmp -s "$map" "cstrike/maps/$file"; then
+            rm -f "cstrike/addons/yapb/data/graph/${file%.bsp}.graph"
+        fi
         # The stock files belong to the base image user. Replacing the directory
         # entry lets a room choose an upload with the same basename as a stock map.
         rm -f "cstrike/maps/${map##*/}"

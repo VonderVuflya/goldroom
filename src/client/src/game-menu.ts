@@ -1,4 +1,5 @@
 import { DEFAULT_SETTINGS, HUD_MIN_WIDTH, SETTINGS_KEY, hudVirtualWidth, readSettings, settingsCommands } from './game-settings';
+import type { GoldroomUI } from './engine';
 
 type MenuPage = 'home' | 'settings' | 'leave';
 
@@ -8,7 +9,7 @@ const pageText: Record<MenuPage, [string, string]> = {
   leave: ['Покинуть матч?', 'Вы отключитесь от сервера и вернётесь на экран входа.'],
 };
 
-export function installGameMenu(runCommand: (command: string) => void, leave: () => void): () => void {
+export function installGameMenu(runCommand: (command: string) => void, nativeUI: GoldroomUI, leave: () => void) {
   const canvas = document.querySelector<HTMLCanvasElement>('#canvas')!;
   const dialog = document.querySelector<HTMLDialogElement>('#game-menu')!;
   const trigger = document.querySelector<HTMLButtonElement>('#game-menu-trigger')!;
@@ -17,6 +18,7 @@ export function installGameMenu(runCommand: (command: string) => void, leave: ()
   const note = document.querySelector('#game-menu-note')!;
   const resume = document.querySelector<HTMLButtonElement>('#game-resume')!;
   const openSettings = document.querySelector<HTMLButtonElement>('#game-open-settings')!;
+  const adminButton = document.querySelector<HTMLButtonElement>('#game-admin')!;
   const askLeave = document.querySelector<HTMLButtonElement>('#game-ask-leave')!;
   const stay = document.querySelector<HTMLButtonElement>('#game-leave-cancel')!;
   const fields = {
@@ -34,6 +36,7 @@ export function installGameMenu(runCommand: (command: string) => void, leave: ()
   const heldButtons = new Map<number, MouseEvent>();
   let settings = { ...DEFAULT_SETTINGS };
   let active = false;
+  let admin = false;
   let page: MenuPage = 'home';
   let locked = false;
   let restorePointer = false;
@@ -77,6 +80,7 @@ export function installGameMenu(runCommand: (command: string) => void, leave: ()
   function openMenu(relock: boolean): void {
     if (!active || dialog.open) return;
     releaseInput();
+    nativeUI.closeGoldroomConsole?.();
     restorePointer = relock;
     showPage('home', resume);
     dialog.showModal();
@@ -103,40 +107,59 @@ export function installGameMenu(runCommand: (command: string) => void, leave: ()
     else showPage('home', page === 'settings' ? openSettings : askLeave);
   }
 
+  function isConsoleKey(event: KeyboardEvent): boolean {
+    return event.code === 'Backquote' || ['`', '~', 'ё', 'Ё'].includes(event.key);
+  }
+
+  function blockConsoleEvent(event: KeyboardEvent): boolean {
+    if (!active || dialog.open || !isConsoleKey(event)) return false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return true;
+  }
+
   window.addEventListener('keydown', (event) => {
-    if (!active) return;
+    if (!active) {
+      event.stopImmediatePropagation();
+      return;
+    }
     if (event.key === 'Escape' || event.code === 'Escape') {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!event.repeat) {
         if (dialog.open) back();
+        else if (nativeUI.closeGoldroomConsole?.()) consoleShortcut = performance.now();
         else openMenu(document.pointerLockElement === canvas);
+      }
+    } else if (blockConsoleEvent(event)) {
+      if (admin && !event.repeat) {
+        consoleShortcut = performance.now();
+        releaseInput();
+        nativeUI.toggleGoldroomConsole?.();
       }
     } else if (dialog.open) {
       // Native controls keep their default keyboard behavior. SDL must not see the keys.
       event.stopImmediatePropagation();
     } else {
-      if (event.code === 'Backquote' || event.key === '~') consoleShortcut = performance.now();
       if (!event.repeat && event.code) heldKeys.set(event.code, event);
     }
   }, true);
   window.addEventListener('keyup', (event) => {
     heldKeys.delete(event.code);
-    if (dialog.open || (active && (event.key === 'Escape' || event.code === 'Escape'))) {
+    if (blockConsoleEvent(event)) return;
+    if (!active || dialog.open || event.key === 'Escape' || event.code === 'Escape') {
       event.stopImmediatePropagation();
     }
   }, true);
   window.addEventListener('keypress', (event) => {
-    if (dialog.open) event.stopImmediatePropagation();
+    if (blockConsoleEvent(event)) return;
+    if (!active || dialog.open) event.stopImmediatePropagation();
   }, true);
   window.addEventListener('mousedown', (event) => {
     if (active && !dialog.open && event.target === canvas) heldButtons.set(event.button, event);
   }, true);
   window.addEventListener('mouseup', (event) => heldButtons.delete(event.button), true);
-  window.addEventListener('blur', () => {
-    heldKeys.clear();
-    heldButtons.clear();
-  });
+  window.addEventListener('blur', releaseInput);
   document.addEventListener('pointerlockchange', () => {
     const wasLocked = locked;
     locked = document.pointerLockElement === canvas;
@@ -153,7 +176,7 @@ export function installGameMenu(runCommand: (command: string) => void, leave: ()
   }
 
   function updateHud(): void {
-    if (!active || !canvas.clientWidth || !canvas.width || !canvas.height) return;
+    if (!canvas.clientWidth || !canvas.width || !canvas.height) return;
     const width = hudVirtualWidth(canvas.clientWidth, canvas.width, canvas.height, activeHudSize);
     if (width === lastHudWidth) return;
     lastHudWidth = width;
@@ -216,28 +239,48 @@ export function installGameMenu(runCommand: (command: string) => void, leave: ()
     closeMenu();
     runCommand('chooseteam');
   };
-  document.getElementById('game-admin')!.onclick = () => {
+  adminButton.onclick = () => {
+    if (!admin) return;
     closeMenu();
     runCommand('amxmodmenu');
   };
   askLeave.onclick = () => showPage('leave', stay);
   stay.onclick = back;
   document.getElementById('game-leave-confirm')!.onclick = () => {
-    active = false;
-    trigger.hidden = true;
-    closeMenu(false);
     leave();
   };
 
-  return () => {
-    active = true;
+  function setAdmin(allowed: boolean): void {
+    if (admin === allowed) return;
+    admin = allowed;
+    nativeUI.setGoldroomConsoleAllowed?.(allowed);
+    if (!allowed && document.activeElement === adminButton) resume.focus();
+    adminButton.hidden = !allowed;
+  }
+
+  function setActive(next: boolean): void {
+    if (!next) {
+      setAdmin(false);
+      releaseInput();
+    }
+    active = next;
+    if (!active) {
+      if (dialog.open) closeMenu(false);
+      if (document.pointerLockElement === canvas) document.exitPointerLock();
+    }
     locked = document.pointerLockElement === canvas;
-    trigger.hidden = locked;
+    trigger.hidden = !active || locked;
+    if (active) updateHud();
+  }
+
+  function init(): void {
     displaySettings();
     runCommand(`hud_scale_minimal_width ${HUD_MIN_WIDTH}`);
     updateHud();
     settingsCommands(settings).forEach(runCommand);
     new ResizeObserver(updateHud).observe(canvas);
     new MutationObserver(updateHud).observe(canvas, { attributeFilter: ['width', 'height'] });
-  };
+  }
+
+  return { init, setActive, setAdmin };
 }

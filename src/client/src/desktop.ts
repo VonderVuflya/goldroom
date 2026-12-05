@@ -13,6 +13,6 @@ export function updateProgress(value: number, max: number): void {
   progressBar.value = value;
 }
 
-export function removeDesktop(): void {
-  desktop.remove();
+export function showDesktop(visible: boolean): void {
+  desktop.hidden = !visible;
 }

@@ -1,6 +1,7 @@
+import { watchData } from "./live-data"
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { CircleAlert, Gamepad2, Puzzle, RotateCcw, Shield, Upload } from "lucide-react"
-import { api, errorMessage, type ModAction, type RoomMod, type RoomMods } from "./api"
+import { type ModAction, type ModLink, type RoomMod, type RoomMods } from "./api"
 import { Field } from "./components/layout"
 import { Button, Input } from "./components/ui/primitives"
 
@@ -29,6 +30,10 @@ function needsAttention(mod: RoomMod) {
   return mod.active === true || mod.restartRequired || !!mod.runtimeError
 }
 
+function ExternalModLink({ link }: { link: ModLink }) {
+  return <a href={link.url} target="_blank" rel="noopener noreferrer">{link.label}</a>
+}
+
 function ModList({ mods, busy, onAction }: {
   mods: RoomMod[]
   busy: boolean
@@ -49,6 +54,10 @@ function ModList({ mods, busy, onAction }: {
               <strong>{mod.name}</strong>
               <p className="mod-meta">{mod.kind === "mode" ? "Игровой режим" : mod.source === "upload" ? "Загруженный плагин" : "Плагин AMX Mod X"}</p>
               {mod.description && <p className="muted">{mod.description}</p>}
+              {(mod.infoLink || mod.sourceLink) && <div className="mod-jump-links">
+                {mod.infoLink && <ExternalModLink link={mod.infoLink} />}
+                {mod.sourceLink && <ExternalModLink link={mod.sourceLink} />}
+              </div>}
               {showState && (
                 <div className="mod-states">
                   <span className="mod-state">{desired}</span>
@@ -113,23 +122,7 @@ export function RoomModManager({ path, online, busy, mutate }: {
     if (busy) return
     const controller = new AbortController()
     request.current = controller
-    let timer: ReturnType<typeof setTimeout>
-    async function read() {
-      try {
-        const result = await api<RoomMods>(`${path}/mods`, "GET", undefined,
-          AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]))
-        if (!controller.signal.aborted) {
-          setData(result)
-          setLoadError("")
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) setLoadError(errorMessage(error))
-      } finally {
-        if (!controller.signal.aborted) timer = setTimeout(read, 5000)
-      }
-    }
-    void read()
-    return () => { controller.abort(); clearTimeout(timer) }
+    return watchData<RoomMods>(`${path}/mods`, setData, setLoadError, controller)
   }, [path, busy, attempt])
 
   useEffect(() => {
@@ -229,6 +222,9 @@ export function RoomModManager({ path, online, busy, mutate }: {
           </section>
           <section className="mod-group" id="mod-catalog" tabIndex={-1} aria-labelledby="mod-catalog-title">
             <h3 id="mod-catalog-title">Каталог <span>{catalog.length}</span></h3>
+            {!!data.communityLinks?.length && <nav className="mod-jump-links" aria-label="Сайты с модами">
+              {data.communityLinks.map(link => <ExternalModLink key={link.url} link={link} />)}
+            </nav>}
             {catalog.length ? <ModList mods={catalog} {...listProps} /> : <p className="muted mod-empty">Все моды из каталога установлены.</p>}
           </section>
         </div>
@@ -238,6 +234,9 @@ export function RoomModManager({ path, online, busy, mutate }: {
               aria-describedby={fileError ? "mod-file-hint mod-file-error" : "mod-file-hint"}
               aria-invalid={fileError ? true : undefined}
               onChange={() => setFileError("")} />
+          </Field>
+          <Field label="Ссылка на первоисточник (необязательно)">
+            <Input type="url" name="sourceUrl" placeholder="https://" disabled={locked} />
           </Field>
           <p className="muted mod-file-hint" id="mod-file-hint">Один файл .amxx до 1 МиБ. После загрузки плагин выключен.</p>
           {fileError && <p className="mod-error" id="mod-file-error" role="alert">{fileError}</p>}

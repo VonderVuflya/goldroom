@@ -1,0 +1,71 @@
+--- a/engine/server/sv_client.c
++++ b/engine/server/sv_client.c
+@@ -384,7 +384,7 @@
+ 	{
+ 		sv_client_t *cl = &svs.clients[i];
+ 
+-		if( cl->state == cs_free || cl->state == cs_zombie )
++		if( cl->state <= cs_zombie || FBitSet( cl->flags, FCL_FAKECLIENT ))
+ 			continue;
+ 
+ 		if( NET_CompareBaseAdr( from, cl->netchan.remote_address ) && ( cl->netchan.qport == qport || from.port == cl->netchan.remote_address.port ))
+@@ -401,7 +401,29 @@
+ 	{
+ 		// connect the client if there are empty slots.
+ 		newcl = SV_FindEmptySlot();
++
++		// Managed rooms may replace a fake client after the connection checks above.
++		// Run the normal game/Metamod disconnect hooks before reusing its slot.
++		if( !newcl && Cvar_VariableInteger( "cs16_bot_displace" ))
++		{
++			for( i = 0; i < svs.maxclients; i++ )
++			{
++				sv_client_t *cl = &svs.clients[i];
++				int quota;
++
++				if( cl->state != cs_spawned || !FBitSet( cl->flags, FCL_FAKECLIENT ) || FBitSet( cl->flags, FCL_HLTV_PROXY ))
++					continue;
+ 
++				// A manually added YaPB bot must not be re-created after displacement.
++				quota = Cvar_VariableInteger( "yb_quota" );
++				if( quota > 0 )
++					Cvar_SetValue( "yb_quota", quota - 1 );
++				SV_DropClient( cl, false );
++				newcl = cl;
++				break;
++			}
++		}
++
+ 		if( !newcl )
+ 		{
+ 			SV_RejectConnection( from, "server is full\n" );
+--- a/engine/server/sv_game.c
++++ b/engine/server/sv_game.c
+@@ -366,7 +366,7 @@
+ MSG_PHS	send to clients potentially audible from org
+ =================
+ */
+-static int SV_Multicast( int dest, const vec3_t origin, const edict_t *ent, qboolean usermessage, qboolean filter )
++static int SV_Multicast( int dest, const vec3_t origin, const edict_t *ent, qboolean spawned_only, qboolean filter )
+ {
+ 	byte		*mask = NULL;
+ 	int		j, numclients = svs.maxclients;
+@@ -439,7 +439,7 @@
+ 		if( cl->state == cs_free || cl->state == cs_zombie )
+ 			continue;
+ 
+-		if( cl->state != cs_spawned && ( !reliable || usermessage ))
++		if( cl->state != cs_spawned && ( !reliable || spawned_only ))
+ 			continue;
+ 
+ 		if( specproxy && !FBitSet( cl->flags, FCL_HLTV_PROXY ))
+@@ -2088,7 +2088,8 @@
+ 		filter = true;
+ 
+ 	if( SV_BuildSoundMsg( &sv.multicast, ent, chan, sample, vol * 255, attn, flags, pitch, origin ))
+-		SV_Multicast( msg_dest, origin, NULL, false, filter );
++		// Live sounds belong to spawned clients. MSG_INIT still records map sounds.
++		SV_Multicast( msg_dest, origin, NULL, true, filter );
+ }
+ 
+ /*

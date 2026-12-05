@@ -41,6 +41,7 @@ compile() {
         f41225131a0901af9d24b8855853e759137293e8ac07fa67b038b921461b441d goxash
 
     git -C xash apply ../engine/net-send-ownership.patch
+    git -C xash apply ../engine/bot-displacement.patch
     python3 engine/check-send-ownership.py xash/engine/common/net_ws.c /tmp/net-send-under-test.inc
     gcc -m32 -I/tmp engine/test-send-ownership.c -o /tmp/test-send-ownership
     /tmp/test-send-ownership

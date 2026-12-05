@@ -6,14 +6,14 @@ export function gameAuth(location: URL, code: string | null) {
   let pending = code;
   let accountId = room && history.state?.cs16AccountRoom === room ? history.state?.cs16AccountId : null;
 
-  async function request(action: string, body: { code: string } | { id: string }) {
+  async function request(action: string, body: object) {
     if (!endpoint) throw new Error('Open the game from the control panel again.');
     const response = await fetch(endpoint + action, {
       method: 'POST',
       mode: 'same-origin',
       cache: 'no-store',
       redirect: 'error',
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.timeout(action === 'role' ? 1500 : 6000),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
@@ -34,12 +34,17 @@ export function gameAuth(location: URL, code: string | null) {
       history.replaceState({ ...history.state, cs16AccountRoom: room, cs16AccountId: id }, '');
       return nickname;
     },
-    async ticket(): Promise<string | null> {
-      if (typeof accountId !== 'string') return null;
-      const { ticket } = await request('ticket', { id: accountId });
-      if (typeof ticket !== 'string' || !TOKEN.test(ticket))
-        throw new Error('Invalid game sign-in response.');
-      return ticket;
+    async ticket(): Promise<{ ticket: string; roleToken: string } | null> {
+      if (!endpoint) return null;
+      const { ticket, roleToken } = await request('ticket', { id: typeof accountId === 'string' ? accountId : null });
+      if (typeof ticket !== 'string' || !TOKEN.test(ticket) ||
+          typeof roleToken !== 'string' || !TOKEN.test(roleToken))
+        throw new Error('Invalid game connection response.');
+      return { ticket, roleToken };
+    },
+    async role(roleToken: string): Promise<boolean> {
+      const response = await request('role', { token: roleToken });
+      return response?.gameAdmin === true;
     },
   };
 }
