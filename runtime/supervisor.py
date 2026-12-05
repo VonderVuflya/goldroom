@@ -558,11 +558,15 @@ class Room:
         if 'cs16_player_auth' in line or re.search(r'(?:setinfo\s+|\\)_cs16(?:\s|\\)', line, re.I):
             return
         if marker == "CS16_ACCESS":
-            if self.state and self.state["online"] and not self.quit_reason:
+            if rest != "-" and not AUTH_DIGEST.fullmatch(rest):
+                return
+            if self.pending is not None:
+                self.pending["accessDigest"] = rest
+            elif self.state and self.state["online"] and not self.quit_reason:
                 settings = dict(self.state["settings"], private=rest != "-")
                 self.publish(dict(self.state, settings=settings, accessPassword=self.applied_password(rest)))
             return
-        if marker not in {"CS16_STATE", "CS16_PLAYER", "CS16_AMXX", "CS16_END", "CS16_EVENT"}:
+        if marker not in {"CS16_STATE", "CS16_BOTS", "CS16_PLAYER", "CS16_AMXX", "CS16_END", "CS16_EVENT"}:
             self.log(line)
             return
         if marker == "CS16_END":
@@ -579,6 +583,8 @@ class Room:
             return
         if marker == "CS16_STATE":
             self.pending = dict(payload, players=[], plugins={})
+        elif marker == "CS16_BOTS" and self.pending is not None:
+            self.pending["bots"] = payload
         elif marker == "CS16_PLAYER" and self.pending is not None:
             if len(self.pending["players"]) < 32:
                 self.pending["players"].append(payload)

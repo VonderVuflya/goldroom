@@ -229,8 +229,6 @@ public publish_state() {
     }
     json_object_set_number(bots, "heldSlots", g_held_slots);
     json_object_set_string(bots, "status", !g_bot_quota ? "unavailable" : (g_graph_available ? "ready" : "missing_graph"));
-    json_object_set_value(snapshot, "bots", bots);
-    json_free(bots);
     json_object_set_bool(snapshot, "pluginInventory", true);
     new round_hud = get_cvar_pointer("cs16_round_hud");
     if (round_hud) {
@@ -242,10 +240,12 @@ public publish_state() {
     json_object_set_number(settings, "gravity", get_pcvar_num(g_gravity));
     json_object_set_bool(settings, "friendlyFire", get_pcvar_num(g_friendly) != 0);
     json_object_set_bool(settings, "private", access_digest(password, digest, charsmax(digest)));
-    json_object_set_string(snapshot, "accessDigest", digest);
     json_object_set_value(snapshot, "settings", settings);
     json_free(settings);
+    // Keep each record within the engine's console line limit.
     send_json("CS16_STATE", snapshot);
+    send_json("CS16_BOTS", bots);
+    server_print("CS16_ACCESS %s", digest);
 
     for (new id = 1; id <= g_slots; id++) {
         if (!is_user_connected(id) || is_user_hltv(id) || get_user_userid(id) < 1) {

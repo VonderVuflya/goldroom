@@ -1,5 +1,6 @@
 **
 !ops/gateway.conf.template
+!scripts/prepare-chat-fonts.mjs
 !panel/server/**
 !runtime/mod-catalog.json
 !panel/web/**
