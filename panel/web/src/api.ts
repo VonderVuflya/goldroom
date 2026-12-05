@@ -1,6 +1,8 @@
+import type { RoomContent } from "./room-content"
+
 export const modes = ["Classic", "Deathmatch", "GunGame", "Zombie"] as const
 export type Id = string | number
-export type User = { id: Id; name: string }
+export type User = { id: Id; name: string; nickname: string; owner: boolean; gameAdmin: boolean }
 export type Room = { id: Id; name: string; ownerId: Id; mode: string; map: string }
 export type Settings = {
   startMoney: number
@@ -19,6 +21,7 @@ export type RoomView = {
   history: RecordEntry[]
   leaders: RecordEntry[]
   playUrl?: string | null
+  content?: RoomContent
 }
 
 type SettingsState = {

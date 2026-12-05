@@ -1,9 +1,11 @@
 import { getRoomUrls, readLiveRoom, roomChanged, type LiveRoom } from './assets';
 import { readRoomPassword, sanitizePlayerName } from './commands';
 import { createEngine } from './engine';
+import { gameAuth } from './game-auth';
+import { installGameMenu } from './game-menu';
 import { getGameFiles } from './gamefiles';
 import { removeDesktop, updateProgress, updateStatus } from './desktop';
-import { cachePlayerName, getPlayerName } from './player';
+import { cachePlayerName, getPlayerName, setPlayerName } from './player';
 import type { Xash3DWebRTC } from './webrtc';
 
 const playButton = document.getElementById('play-button') as HTMLButtonElement;
@@ -12,7 +14,8 @@ const href = new URL(window.location.href);
 const fragment = href.hash;
 const flags = new URLSearchParams(fragment.slice(1));
 const autoJoin = flags.get('rejoin') === '1';
-if (flags.has('password') || autoJoin) {
+const account = gameAuth(href, flags.get('auth'));
+if (flags.has('password') || flags.has('auth') || autoJoin) {
   href.hash = '';
   window.history.replaceState(window.history.state, '', href);
 }
@@ -26,6 +29,8 @@ async function initApp() {
   let loadingHeartbeat: number | undefined;
   try {
     const password = readRoomPassword(fragment);
+    const nickname = await account.activate();
+    if (nickname) setPlayerName(nickname);
     const loadingStatus = () => getLiveRoom({ password });
     loadingHeartbeat = window.setInterval(() => void loadingStatus(), 25_000);
     const live = await loadingStatus();
@@ -47,9 +52,9 @@ async function initApp() {
     await engine.connect(room.websocket);
     updateStatus('Game loaded successfully!');
     const state = current ?? live;
-    playButton.onclick = () => start(engine, state, password);
+    playButton.onclick = () => void startWithAccount(engine, state, password);
     playButton.disabled = false;
-    if (autoJoin) start(engine, state, password);
+    if (autoJoin) void startWithAccount(engine, state, password);
   } catch (error) {
     console.error('Failed to load game:', error);
     updateStatus(error instanceof Error ? error.message : 'Failed to load the game.');
@@ -121,10 +126,10 @@ function promptOnLeave(event: BeforeUnloadEvent): void {
   event.returnValue = '';
 }
 
-function rejoin(map: string, password: string | null, autoStart: boolean): void {
+function rejoin(map: string | null, password: string | null, autoStart: boolean): void {
   window.removeEventListener('beforeunload', promptOnLeave);
   const destination = new URL(window.location.href);
-  destination.searchParams.set('map', map);
+  if (map !== null) destination.searchParams.set('map', map);
   const fragment = new URLSearchParams();
   if (password) fragment.set('password', password);
   if (autoStart) fragment.set('rejoin', '1');
@@ -143,18 +148,40 @@ async function watchRoom(previous: LiveRoom, password: string | null): Promise<v
   window.setTimeout(() => void watchRoom(baseline, password), 2_000);
 }
 
-function start(engine: Xash3DWebRTC, state: LiveRoom | null, password: string | null): void {
+async function startWithAccount(engine: Xash3DWebRTC, state: LiveRoom | null, password: string | null) {
+  playButton.disabled = true;
+  try {
+    const ticket = await account.ticket();
+    start(engine, state, password, ticket);
+  } catch (error) {
+    updateStatus(error instanceof Error ? error.message : 'Could not sign in to the game.');
+    playButton.disabled = false;
+  }
+}
+
+function start(engine: Xash3DWebRTC, state: LiveRoom | null, password: string | null, ticket: string | null): void {
   const playerName = sanitizePlayerName(getPlayerName());
   cachePlayerName(playerName);
+  const enableGameMenu = installGameMenu((command) => engine.Cmd_ExecuteString(command), () => {
+    engine.Cmd_ExecuteString('disconnect');
+    rejoin(mounted?.map ?? room.map, password, false);
+  });
 
   // The Emscripten entry point can defer main until its runtime dependencies finish.
   Object.assign(engine.em!.Module, { postRun: [() => {
+    enableGameMenu();
     engine.Cmd_ExecuteString('_vgui_menus 0');
     if (!window.matchMedia('(hover: hover)').matches) {
       engine.Cmd_ExecuteString('touch_enable 1');
     }
     engine.Cmd_ExecuteString(`name "${playerName}"`);
     if (password) engine.Cmd_ExecuteString(`password "${password}"`);
+    if (ticket) {
+      engine.Cmd_ExecuteString(`setinfo _cs16 "${ticket}"`);
+      // The room consumes the ticket once at sign-on. Clear the client copy
+      // after its short validity window, including on an unsuccessful join.
+      window.setTimeout(() => engine.Cmd_ExecuteString('setinfo _cs16 ""'), 60_000);
+    }
     engine.Cmd_ExecuteString('connect 127.0.0.1:8080');
   }] });
   engine.main();

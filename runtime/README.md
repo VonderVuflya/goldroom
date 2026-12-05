@@ -15,7 +15,7 @@ docker buildx build --platform linux/386 -f engine/Dockerfile --output "type=loc
 docker build --platform linux/386 --build-context "engine=$engine_out" --build-context "deps=$deps" -t cs16-room:local runtime
 ```
 
-The fetch script checks the AMX Mod X and YaPB archive digests. The game data comes from the pinned base image. The executable is rebuilt from the pinned Xash3D and Go wrapper sources with the network memory ownership fix. To use an engine image built elsewhere in this fork, pass `--build-arg CS16_BASE_IMAGE=<image>`. The image builds the Pawn plugin and carries the standard AMXX administration and voting plugins. Inject the operator's `users.ini` at launch. Keep credentials outside the build context.
+The fetch script checks the AMX Mod X and YaPB archive digests. The game data comes from the pinned base image. The executable is rebuilt from the pinned Xash3D and Go wrapper sources with the network memory ownership fix. To use an engine image built elsewhere in this fork, pass `--build-arg CS16_BASE_IMAGE=<image>`. The image builds the Pawn plugin and carries the standard AMXX administration and voting plugins. The owner grants in-game access to panel accounts. Launch the room from an authenticated panel session to use the AMXX menu with `/admin` in chat.
 
 Use a Metamod-R build that supports the static Xash executable. The reference binary from the existing deployment has SHA-256 `e4d6d03c05c06b72c9b239a6d3efefd94536c1ef52dc11d4ef84f9db7ba9b28c`. To build the same source revision, use a Linux build environment with CMake, GCC/G++ multilib and Git.
 
@@ -53,9 +53,10 @@ python3 runtime/supervisor.py
 | `CS16_ROOM_MEMORY`, `CS16_ROOM_CPUS` | `768m`, `1.0` | Per-room Docker resource limits |
 | `CS16_FIRST_PORT` | optional | Primary room's port, shared with the panel |
 | `CS16_PRIMARY_ROTATION` | optional | Comma-separated mapcycle for the primary Classic room. Set `de_dust2,de_dust` to retain the previous rotation at 30 minutes per map. |
-| `CS16_AMXX_USERS_FILE` | optional | Existing `users.ini`, readable by game UID 1000. Mounted read-only on the primary port. |
 
 For a room at port 28000, the host TCP port forwards to the room's HTTP/WebSocket listener at 27016. A gateway on `CS16_DOCKER_NETWORK` can reach `cs16-room-28000:27016`. The host UDP port 28000 forwards to UDP port 28000 in the room. Open the configured UDP slots at the host firewall and forward WebSocket upgrades through the gateway. TLS and frontend asset serving are gateway responsibilities.
+
+The panel and supervisor exchange one-use ticket digests and current access decisions through `.game-auth.sock` in the shared room directory. Keep the directory and its socket private to the service UID. The game grants the AMXX flags for maps, kicks, slay, voting and access to the menu. A player can type `/admin` in chat, open `amxmodmenu` in the console, or use `amx_restart`. The supervisor refreshes active grants once per second. The server expires a grant after four seconds without renewal.
 
 ### Files owned by the backend
 

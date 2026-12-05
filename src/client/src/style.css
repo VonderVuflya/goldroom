@@ -1,5 +1,6 @@
 @import 'classic-stylesheets/layout.css';
 @import 'classic-stylesheets/themes/winxp/theme.css';
+@import './game-menu.css';
 
 body {
   width: 100vw;

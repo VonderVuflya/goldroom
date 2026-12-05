@@ -4,11 +4,11 @@ import { ArrowLeft, Plus } from "lucide-react"
 import { api, errorMessage, modes, type Room, type User } from "./api"
 import { Button, Card, Input, NativeSelect } from "./components/ui/primitives"
 import { RoomPage } from "./room"
+import { UserManagement } from "./users"
 import { Field, Header } from "./components/layout"
 import "./style.css"
 
 function Auth({ onLogin }: { onLogin: (user: User) => void }) {
-  const [register, setRegister] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -17,19 +17,12 @@ function Auth({ onLogin }: { onLogin: (user: User) => void }) {
     setPending(true)
     setError("")
     try {
-      await api(register ? "/api/register" : "/api/login", "POST", {
+      await api("/api/login", "POST", {
         name: String(form.get("name")).trim(),
         password: String(form.get("password")),
-      })
-      const { user } = await api<{ user: User | null }>("/api/me")
-      if (!user) {
-        if (register) {
-          setRegister(false)
-          setError("Аккаунт создан. Войдите с вашим именем и паролем.")
-          return
-        }
-        throw new Error("Сессия входа недоступна")
-      }
+      }, AbortSignal.timeout(10_000))
+      const { user } = await api<{ user: User | null }>("/api/me", "GET", undefined, AbortSignal.timeout(10_000))
+      if (!user) throw new Error("Сессия входа недоступна")
       onLogin(user)
     } catch (error) {
       setError(errorMessage(error))
@@ -42,16 +35,13 @@ function Auth({ onLogin }: { onLogin: (user: User) => void }) {
     <Card className="auth">
       <Header subtitle="Counter-Strike 1.6" />
       <section className="section">
-        <h2>{register ? "Регистрация" : "Вход"}</h2>
+        <h2>Вход</h2>
         <form className="stack" onSubmit={submit}>
-          <Field label="Имя игрока"><Input required name="name" autoComplete="username" /></Field>
-          <Field label="Пароль"><Input required minLength={register ? 10 : 1} maxLength={256} name="password" type="password" autoComplete={register ? "new-password" : "current-password"} /></Field>
+          <Field label="Логин"><Input required name="name" autoComplete="username" /></Field>
+          <Field label="Пароль"><Input required maxLength={256} name="password" type="password" autoComplete="current-password" /></Field>
           {error && <p role="status">{error}</p>}
           <div className="actions">
-            <Button disabled={pending}>{register ? "Создать аккаунт" : "Войти"}</Button>
-            <Button type="button" variant="outline" disabled={pending} onClick={() => { setError(""); setRegister(!register) }}>
-              {register ? "Уже есть аккаунт" : "Зарегистрироваться"}
-            </Button>
+            <Button disabled={pending}>{pending ? "Вход…" : "Войти"}</Button>
           </div>
         </form>
       </section>
@@ -104,8 +94,7 @@ function Lobby({ user, open, onUser }: { user: User; open: (id: string) => void;
     setBusy(true)
     setFeedback("")
     try {
-      await api("/api/me", "PATCH", { name: String(form.get("name")).trim() })
-      const { user } = await api<{ user: User }>("/api/me")
+      const { user } = await api<{ user: User }>("/api/me", "PATCH", { nickname: String(form.get("nickname")).trim() })
       onUser(user)
       setFeedback("Профиль обновлён")
     } catch (error) {
@@ -143,12 +132,14 @@ function Lobby({ user, open, onUser }: { user: User; open: (id: string) => void;
       </section>}
       <section className="section">
         <h2>Профиль</h2>
+        <p className="muted">Ник видят игроки в матче. Для входа в панель используется логин {user.name}.</p>
         <form className="actions profile" onSubmit={saveProfile}>
-          <Field label="Имя игрока"><Input key={user.name} name="name" required defaultValue={user.name} /></Field>
-          <Button variant="outline" disabled={busy}>Сохранить имя</Button>
+          <Field label="Ник в игре"><Input key={user.nickname} name="nickname" required maxLength={31} defaultValue={user.nickname} /></Field>
+          <Button variant="outline" disabled={busy}>Сохранить ник</Button>
         </form>
       </section>
       {feedback && <p className="notice" role="status">{feedback}</p>}
+      {user.owner && <UserManagement />}
     </Card>
   )
 }
@@ -194,6 +185,7 @@ function App() {
       {user && (
         <nav className="toolbar" aria-label="Навигация панели">
           {roomId && <Button variant="outline" size="small" onClick={() => navigate(null)}><ArrowLeft size={16} /> Комнаты</Button>}
+          {user.owner && !roomId && <Button asChild variant="outline" size="small"><a href="#users">Пользователи</a></Button>}
           <span className="account">{user.name}</span>
           <Button variant="outline" size="small" onClick={logout} disabled={loggingOut}>Выйти</Button>
         </nav>

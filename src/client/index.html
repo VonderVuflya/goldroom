@@ -66,7 +66,79 @@
         </div>
       </div>
     </div>
-    <canvas id="canvas"></canvas>
+    <canvas id="canvas" tabindex="-1"></canvas>
+    <button id="game-menu-trigger" type="button" lang="ru" aria-haspopup="dialog"
+      aria-controls="game-menu" aria-keyshortcuts="Escape" hidden>Меню <kbd>Esc</kbd></button>
+    <dialog id="game-menu" lang="ru" aria-labelledby="game-menu-title" aria-describedby="game-menu-note">
+      <header class="game-menu-header">
+        <p class="game-menu-brand">Goldroom</p>
+        <button id="game-menu-close" class="game-menu-close" type="button" aria-label="Закрыть меню">Esc</button>
+        <h1 id="game-menu-title">Меню матча</h1>
+        <p id="game-menu-note">Матч продолжается, пока меню открыто.</p>
+      </header>
+      <div id="game-menu-home">
+        <div class="game-menu-actions">
+          <button id="game-resume" class="game-menu-primary" type="button" autofocus>Продолжить игру <span aria-hidden="true">→</span></button>
+          <button id="game-open-settings" type="button">Настройки</button>
+          <button id="game-team" type="button">Выбрать команду</button>
+          <button id="game-admin" type="button" aria-describedby="game-admin-note">Меню администратора <small id="game-admin-note">Для игроков с правами AMX Mod X</small></button>
+        </div>
+        <footer class="game-menu-footer">
+          <button id="game-ask-leave" class="game-menu-danger" type="button">Покинуть матч</button>
+        </footer>
+      </div>
+      <div id="game-menu-settings" hidden>
+        <form id="game-settings-form" class="game-settings-form">
+          <fieldset>
+            <legend>Интерфейс и прицел</legend>
+            <label class="game-setting">Размер HUD и игровых меню
+              <select name="hud">
+                <option value="100">100%</option>
+                <option value="125">125%</option>
+                <option value="150">150%</option>
+                <option value="175">175%</option>
+              </select>
+            </label>
+            <label class="game-setting">Размер прицела
+              <select name="crosshairSize">
+                <option value="auto">Авто</option>
+                <option value="small">Малый</option>
+                <option value="medium">Средний</option>
+                <option value="large">Крупный</option>
+              </select>
+            </label>
+            <label class="game-setting">Цвет прицела
+              <select name="crosshairColor">
+                <option value="green">Зелёный</option>
+                <option value="cyan">Голубой</option>
+                <option value="yellow">Жёлтый</option>
+                <option value="white">Белый</option>
+              </select>
+            </label>
+            <label class="game-setting">Динамический прицел <input type="checkbox" name="crosshairDynamic" /></label>
+          </fieldset>
+          <fieldset>
+            <legend>Звук и управление</legend>
+            <label class="game-setting game-setting-range">Громкость игры <span data-value-for="volume"></span>
+              <input type="range" name="volume" min="0" max="1" step="0.05" />
+            </label>
+            <label class="game-setting game-setting-range">Чувствительность мыши <span data-value-for="sensitivity"></span>
+              <input type="range" name="sensitivity" min="0.5" max="15" step="0.1" />
+            </label>
+          </fieldset>
+        </form>
+        <footer class="game-menu-footer game-settings-footer">
+          <button id="game-settings-back" type="button">Назад</button>
+          <button id="game-reset-settings" type="button">Сбросить</button>
+        </footer>
+      </div>
+      <div id="game-menu-leave" hidden>
+        <div class="game-menu-actions">
+          <button id="game-leave-cancel" class="game-menu-primary" type="button">Остаться в матче</button>
+          <button id="game-leave-confirm" class="game-menu-danger" type="button">Отключиться от сервера</button>
+        </div>
+      </div>
+    </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -105,6 +105,10 @@ public publish_state() {
     json_object_set_string(snapshot, "map", map);
     json_object_set_string(snapshot, "mode", MODE_NAMES[g_mode]);
     json_object_set_number(snapshot, "maxPlayers", g_slots);
+    new round_hud = get_cvar_pointer("cs16_round_hud");
+    if (round_hud) {
+        json_object_set_bool(snapshot, "roundHud", get_pcvar_num(round_hud) != 0);
+    }
     new JSON:settings = json_init_object();
     json_object_set_number(settings, "startMoney", get_pcvar_num(g_money));
     json_object_set_number(settings, "freezeTime", get_pcvar_num(g_freeze));

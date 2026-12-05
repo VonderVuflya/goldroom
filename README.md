@@ -14,7 +14,7 @@ export CS16_OWNER_NAME=admin
 ./ops/stack.sh up
 ```
 
-Open <http://localhost:38080>. The startup command prints the path to the generated owner password file. Open the first room to manage the match, launch the game, or create an invite. Keep the supervisor running while playing. To stop the local platform, interrupt the foreground supervisor and run `./ops/stack.sh down`.
+Open <http://localhost:38080>. The startup command prints the path to the generated owner password file. Open the first room to manage the match, launch the game, or create an invite. The room panel also manages [custom maps and gameplay or visual mods](panel/room-content.md). Keep the supervisor running while playing. To stop the local platform, interrupt the foreground supervisor and run `./ops/stack.sh down`.
 
 The client downloads shared resources and the current map from a content-addressed asset store. IndexedDB retains verified files and checkpoints for interrupted transfers. To configure public addresses, storage, ports and owner access, see [the platform integration guide](panel/contract.md). The root Dockerfile builds the stand-alone game server. The examples below describe the original upstream image.
 

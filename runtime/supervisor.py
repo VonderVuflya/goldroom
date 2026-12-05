@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from dataclasses import dataclass
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import re
 import selectors
 import shutil
 import signal
+import socket
 import stat
 import struct
 import subprocess
@@ -24,6 +26,7 @@ import uuid
 ROOM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 MAP = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}")
 PASSWORD = re.compile(r"[A-Za-z0-9_-]{0,64}")
+AUTH_DIGEST = re.compile(r"[a-f0-9]{64}")
 TERMINAL_COLOR = re.compile(r"\x1b\[[0-9;]*m")
 ENGINE_TIME = re.compile(r"^\[[0-9]{2}:[0-9]{2}:[0-9]{2}\] ")
 MODES = {"classic", "deathmatch", "gungame", "zombie"}
@@ -54,6 +57,7 @@ class Desired:
     settings: dict
     password: str
     wake_at: object
+    round_hud: bool
 
     @classmethod
     def parse(cls, raw):
@@ -91,13 +95,18 @@ class Desired:
             raise ValueError("invalid room password token")
         if settings["private"] and (not password or password.lower() == "none"):
             raise ValueError("private room requires desired.password")
-        return cls(running, map_name, mode, port, max_players, settings, password, wake_at)
+        mods = raw.get("mods", {})
+        if not isinstance(mods, dict) or type(mods.get("roundHud", False)) is not bool:
+            raise ValueError("roundHud must be a boolean")
+        return cls(running, map_name, mode, port, max_players, settings, password, wake_at,
+                   mods.get("roundHud", False))
 
     def settings_commands(self):
         password = self.password if self.settings["private"] else ""
         return [
             *(f"{name} {int(self.settings[key])}" for key, (name, _, _) in CVARS.items()),
             f'sv_password "{password}"',
+            f"cs16_round_hud {int(self.round_hud)}",
         ]
 
     def offline_state(self):
@@ -241,6 +250,9 @@ class Room:
         self.match_id = None
         self.match_sequence = 0
         self.secrets = set()
+        self.auth_key = None
+        self.bindings = {}
+        self.next_auth_check = 0
         self.idle_path = path / ".runtime-idle.json"
         try:
             self.idle = read_json(self.idle_path)
@@ -358,6 +370,55 @@ class Room:
         if not self.output_queue:
             self.selector.unregister(fd)
 
+    def game_auth(self, path, digests):
+        body = json.dumps(dict(room=self.path.name, instance=self.instance_id, digests=digests))
+        conn = http.client.HTTPConnection("localhost", timeout=0.25)
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+                channel.settimeout(0.25)
+                channel.connect(self.config.auth_socket)
+                conn.sock = channel
+                conn.request("POST", path, body=body, headers={"Content-Type": "application/json"})
+                response = conn.getresponse()
+                if response.status != 200:
+                    return None
+                roles = json.loads(response.read(4096)).get("roles")
+                if isinstance(roles, list) and len(roles) == len(digests):
+                    return roles
+        except (OSError, ValueError, http.client.HTTPException):
+            return None
+        finally:
+            conn.close()
+        return None
+
+    def auth_command(self, fields):
+        if self.quit_reason or len(fields) not in (3, 4):
+            return
+        operation, userid, nonce, *args = fields
+        if not (userid.isascii() and userid.isdigit() and 0 < int(userid) <= 2147483647
+                and nonce.isascii() and nonce.isdigit() and 0 < int(nonce) <= 2147483647):
+            return
+        if operation == "drop" and not args:
+            self.bindings.pop((userid, nonce), None)
+        elif operation == "claim" and args and AUTH_DIGEST.fullmatch(args[0]):
+            roles = self.game_auth("/claim", args)
+            if roles is not None and type(roles[0]) is bool:
+                self.bindings[(userid, nonce)] = args[0]
+                self.send(f"cs16_player_auth {userid} {nonce} {int(roles[0])}")
+
+    def refresh_auth(self, now):
+        if self.bindings and now >= self.next_auth_check:
+            self.next_auth_check = now + 1
+            bindings = list(self.bindings.items())
+            roles = self.game_auth("/roles", [digest for _, digest in bindings])
+            if roles is None:
+                # The in-engine lease expires if the authority is unavailable.
+                return
+            for ((userid, nonce), _), allowed in zip(bindings, roles):
+                if allowed is None:
+                    self.bindings.pop((userid, nonce), None)
+                self.send(f"cs16_player_auth {userid} {nonce} {int(allowed is True)}")
+
     def read_engine(self):
         data = os.read(self.process.stdout.fileno(), 65536)
         if not data:
@@ -373,6 +434,12 @@ class Room:
     def engine_line(self, line):
         line = ENGINE_TIME.sub("", TERMINAL_COLOR.sub("", line), count=1)
         marker, _, rest = line.partition(" ")
+        if marker.startswith("CS16_AUTH_"):
+            if self.auth_key and marker == "CS16_AUTH_" + self.auth_key:
+                self.auth_command(rest.split())
+            return
+        if re.search(r'(?:setinfo\s+|\\)_cs16(?:\s|\\)', line, re.I):
+            return
         if marker not in {"CS16_STATE", "CS16_PLAYER", "CS16_END", "CS16_EVENT"}:
             self.log(line)
             return
@@ -424,6 +491,8 @@ class Room:
             self.finish_match("map_change")
         state = dict(online=True, map=map_name, mode=mode, maxPlayers=slots, settings=settings,
                      players=players, instanceId=self.instance_id)
+        if type(payload.get("roundHud")) is bool:
+            state["roundHud"] = payload["roundHud"]
         self.publish(state)
         now = time.monotonic()
         self.last_state = now
@@ -447,6 +516,10 @@ class Room:
     def launch(self, desired, now):
         self.work = Path(tempfile.mkdtemp(prefix=f"{self.path.name}-", dir=self.path.parent / ".instances"))
         self.work.chmod(0o755)
+        self.auth_key = uuid.uuid4().hex
+        key_file = self.work / ".auth-key"
+        key_file.write_text(self.auth_key, encoding="ascii")
+        key_file.chmod(0o644)
         maps = self.work / "maps"
         maps.mkdir()
         maps.chmod(0o755)
@@ -479,9 +552,6 @@ class Room:
             args.extend(["-e", f"IP={self.config.advertise_ip}"])
         if self.config.network:
             args.extend(["--network", self.config.network, "--network-alias", f"cs16-room-{desired.port}"])
-        if self.config.users_file and desired.port == self.config.first_port:
-            args.extend(["--mount", f"type=bind,source={self.config.users_file},"
-                         "target=/xashds/cstrike/addons/amxmodx/configs/users.ini,readonly"])
         args.extend([self.config.image, desired.map, str(desired.max_players), desired.mode])
         self.log("[runtime] starting room")
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -517,6 +587,7 @@ class Room:
             self.finish_match(reason)
             self.log(f"[runtime] room stopped ({reason}, exit {self.process.returncode})")
         self.process = self.launched = self.pending = self.quit_reason = None
+        self.bindings.clear()
         self.stdout.clear()
         self.output_queue.clear()
         self.cleanup_work()
@@ -558,6 +629,7 @@ class Room:
                 if now >= self.deadline:
                     self.remove_container()
                 return
+            self.refresh_auth(now)
             if not want_run:
                 self.request_stop("requested", now)
             elif (desired.port, desired.mode, desired.max_players) != (
@@ -602,6 +674,8 @@ class Room:
                 self.secrets.add(desired.password)
             for line in desired.settings_commands():
                 self.send(line)
+        elif desired.round_hud != self.launched.round_hud:
+            self.send(f"cs16_round_hud {int(desired.round_hud)}")
         self.launched = desired
 
     def close(self):
@@ -628,7 +702,6 @@ def parse_args():
     parser.add_argument("--udp-bind", default=os.environ.get("CS16_UDP_BIND", "0.0.0.0"))
     parser.add_argument("--advertise-ip", default=os.environ.get("CS16_ADVERTISE_IP"))
     parser.add_argument("--network", default=os.environ.get("CS16_DOCKER_NETWORK"))
-    parser.add_argument("--users-file", default=os.environ.get("CS16_AMXX_USERS_FILE"), type=Path)
     parser.add_argument("--first-port", default=os.environ.get("CS16_FIRST_PORT"), type=int)
     parser.add_argument("--primary-rotation", default=os.environ.get("CS16_PRIMARY_ROTATION", ""))
     parser.add_argument("--memory", default=os.environ.get("CS16_ROOM_MEMORY", "768m"))
@@ -641,12 +714,8 @@ def parse_args():
     config.primary_rotation = config.primary_rotation.split(",") if config.primary_rotation else []
     if any(not MAP.fullmatch(name) for name in config.primary_rotation):
         parser.error("CS16_PRIMARY_ROTATION must be a comma-separated list of map names")
-    if (config.users_file or config.primary_rotation) and not integer(config.first_port, 1024, 65535):
-        parser.error("CS16_AMXX_USERS_FILE and CS16_PRIMARY_ROTATION require CS16_FIRST_PORT")
-    if config.users_file:
-        config.users_file = config.users_file.resolve()
-        if not config.users_file.is_file() or "," in str(config.users_file):
-            parser.error("CS16_AMXX_USERS_FILE must point to a readable local file without commas in its path")
+    if config.primary_rotation and not integer(config.first_port, 1024, 65535):
+        parser.error("CS16_PRIMARY_ROTATION requires CS16_FIRST_PORT")
     return config
 
 
@@ -657,6 +726,10 @@ def main():
     if "," in str(root):
         raise ValueError("room root path must not contain a comma")
     namespace = hashlib.sha256(os.fsencode(root)).hexdigest()[:12]
+    # Keep the Unix endpoint address below the kernel pathname limit, including
+    # on deploy hosts that mount the room directory at a deep absolute path.
+    os.chdir(root)
+    config.auth_socket = ".game-auth.sock"
     with os.fdopen(open_regular(root / ".supervisor.lock", os.O_RDWR | os.O_CREAT, 0o600), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         stale = subprocess.check_output([config.docker, "ps", "-aq", "--filter", f"label={LABEL}={namespace}"],

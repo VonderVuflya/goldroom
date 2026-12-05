@@ -3,6 +3,11 @@ map $http_upgrade $connection_upgrade {
     '' close;
 }
 
+map $uri $client_cache_control {
+    default "";
+    ~/(?:index\.html)?$ no-cache;
+}
+
 map $host $panel_root {
     default /;
     ${CS16_LEGACY_GAME_HOST} /public/play;
@@ -53,6 +58,7 @@ server {
     location ~ "^/game/28[0-9]{3}/(?<client_file>.*)$" {
         root /srv/client;
         add_header X-Content-Type-Options nosniff;
+        add_header Cache-Control $client_cache_control;
         try_files /$client_file /$client_file/index.html =404;
     }
 

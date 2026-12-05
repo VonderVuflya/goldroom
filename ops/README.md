@@ -32,7 +32,6 @@ Open `http://localhost:38080` and sign in as `admin`. The launcher prints the pa
 | `CS16_FIRST_PORT`, `CS16_ROOM_LIMIT` | Base `28000`, four rooms. Use contiguous ports within `28000`–`28999`. |
 | `CS16_ADVERTISE_IP`, `CS16_UDP_BIND` | Loopback for staging. For remote clients use a reachable advertised IP and a bind address and firewall that allow UDP for the assigned room ports. |
 | `CS16_IDLE_SECONDS` | Engine shutdown delay after the last human leaves or loading activity stops. The runtime default is 600 seconds. |
-| `CS16_AMXX_USERS_FILE` | Optional runtime-only admin file for the first room. Pass an existing protected file path directly to the host supervisor. |
 | `CS16_OPEN_HOSTING` | Set to `1` when authenticated users should be allowed to create rooms. The default permits the seeded platform owner. |
 
 For infrastructure-managed Linux, start the Compose services with the same environment and run `ops/stack.sh supervise` as the dedicated state owner under a process manager. The gateway should be the only Compose service accessible through the TLS reverse proxy. Preserve the existing game and admin origins, use a separate state directory for the new platform, and keep the previous service artifacts and route configuration ready until the new flow is verified. Protect invitation tokens in access logs at the outer proxy as well as the gateway.
