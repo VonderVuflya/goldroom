@@ -105,6 +105,7 @@ public publish_state() {
     json_object_set_string(snapshot, "map", map);
     json_object_set_string(snapshot, "mode", MODE_NAMES[g_mode]);
     json_object_set_number(snapshot, "maxPlayers", g_slots);
+    json_object_set_bool(snapshot, "pluginInventory", true);
     new round_hud = get_cvar_pointer("cs16_round_hud");
     if (round_hud) {
         json_object_set_bool(snapshot, "roundHud", get_pcvar_num(round_hud) != 0);
@@ -134,6 +135,14 @@ public publish_state() {
         g_bot[id] = g_bot[id] || bool:is_user_bot(id);
         json_object_set_bool(player, "bot", g_bot[id]);
         send_json("CS16_PLAYER", player);
+    }
+    new file[96], status[24], count = get_pluginsnum();
+    for (new index = 0; index < count; index++) {
+        get_plugin(index, file, charsmax(file), .status = status, .len5 = charsmax(status));
+        new JSON:plugin = json_init_object();
+        json_object_set_string(plugin, "file", file);
+        json_object_set_string(plugin, "status", status);
+        send_json("CS16_AMXX", plugin);
     }
     server_print("CS16_END");
 }

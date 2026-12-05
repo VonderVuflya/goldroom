@@ -4,7 +4,7 @@ import struct
 import tempfile
 import unittest
 
-from supervisor import Desired, command, stage_maps, wake_requested
+from supervisor import Desired, command, stage_maps, stage_plugins, wake_requested
 
 
 class ContractTest(unittest.TestCase):
@@ -47,6 +47,33 @@ class ContractTest(unittest.TestCase):
             os.symlink(source / "cs_valid.bsp", source / "cs_link.bsp")
             stage_maps(source, target)
             self.assertEqual([p.name for p in target.iterdir()], ["cs_valid.bsp"])
+
+    def test_amxx_startup_snapshots_include_enabled_plugins_only(self):
+        raw = dict(running=True, map="de_dust2", mode="classic", port=28000, mods={"roundHud": True})
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            source, instance = path / "mod-packages", path / "instance"
+            source.mkdir()
+            instance.mkdir()
+            legacy = stage_plugins(source, instance, Desired.parse(raw))
+            self.assertIn("cs16_round_hud.amxx", legacy)
+            self.assertNotIn("cs16_damage_hud.amxx", legacy)
+            self.assertIn("cs16_auth.amxx", legacy)
+
+            upload = "0123456789abcdef0123456789abcdef"
+            name = f"u{upload}_custom.amxx"
+            (source / name).write_bytes(b"fixture")
+            current = {**raw, "modState": {"version": 1, "entries": {
+                "roundHud": False, "damageHud": True, f"upload-{upload}": True,
+            }}}
+            new_instance = path / "next-instance"
+            new_instance.mkdir()
+            staged = stage_plugins(source, new_instance, Desired.parse(current))
+            self.assertIn("cs16_damage_hud.amxx", staged)
+            self.assertNotIn("cs16_round_hud.amxx", staged)
+            self.assertEqual((new_instance / "plugins" / name).read_bytes(), b"fixture")
+            self.assertTrue((source / name).exists())
+            self.assertEqual((new_instance / "plugins.ini").read_text().splitlines(), list(staged))
 
 
 if __name__ == "__main__":

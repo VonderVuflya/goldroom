@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react"
 import { createRoot } from "react-dom/client"
-import { ArrowLeft, Plus } from "lucide-react"
+import { ArrowLeft, Plus, Puzzle } from "lucide-react"
 import { api, errorMessage, modes, type Room, type User } from "./api"
 import { Button, Card, Input, NativeSelect } from "./components/ui/primitives"
 import { RoomPage } from "./room"
+import { roomModsAnchor } from "./room-mods"
 import { UserManagement } from "./users"
 import { Field, Header } from "./components/layout"
 import "./style.css"
@@ -115,7 +116,14 @@ function Lobby({ user, open, onUser }: { user: User; open: (id: string) => void;
         {!!rooms?.length && <ul className="record-list">{rooms.map(room => (
           <li key={room.id}>
             <div><strong>{room.name}</strong><p className="muted">{room.map} / {room.mode}</p></div>
-            <Button variant="outline" onClick={() => open(String(room.id))}>Открыть</Button>
+            <div className="actions room-links">
+              <Button variant="outline" onClick={() => open(String(room.id))}>Открыть</Button>
+              <Button asChild variant="outline">
+                <a aria-label={`Моды комнаты «${room.name}»`} href={`?room=${encodeURIComponent(String(room.id))}${roomModsAnchor}`}>
+                  <Puzzle size={16} aria-hidden="true" /> Моды
+                </a>
+              </Button>
+            </div>
           </li>
         ))}</ul>}
       </section>
@@ -163,6 +171,7 @@ function App() {
     const url = new URL(location.href)
     if (id !== null) url.searchParams.set("room", id)
     else url.searchParams.delete("room")
+    url.hash = ""
     history.pushState(null, "", url)
     setRoomId(id)
   }

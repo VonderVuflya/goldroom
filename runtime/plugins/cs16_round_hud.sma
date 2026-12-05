@@ -4,7 +4,7 @@ new g_enabled, g_hud;
 
 public plugin_init() {
     register_plugin("Round start HUD", "1.0", "CS16");
-    g_enabled = create_cvar("cs16_round_hud", "0", .has_min = true, .min_val = 0.0,
+    g_enabled = create_cvar("cs16_round_hud", "1", .has_min = true, .min_val = 0.0,
         .has_max = true, .max_val = 1.0);
     g_hud = CreateHudSyncObj();
     register_logevent("show_round_start", 2, "1=Round_Start");

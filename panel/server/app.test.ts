@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -275,4 +275,100 @@ test('publishes a validated map atomically and refuses an overwrite', async () =
   const view = await (await api('/api/rooms/' + id)).json();
   expect(view.maps).toContain('de_new');
   expect((await fetch(base + '/public/play')).status).toBe(403);
+});
+
+test('room mod lifecycle preserves legacy state and reports the observed engine separately', async () => {
+  const path = '/api/rooms/' + id + '/mods';
+  const desiredPath = join(tmp, 'rooms', id, 'desired.json');
+  const statePath = join(tmp, 'rooms', id, 'state.json');
+  const { modState, ...legacy } = JSON.parse(readFileSync(desiredPath, 'utf8'));
+  writeFileSync(desiredPath, JSON.stringify({
+    ...legacy, mods: { roundHud: true }, mode: 'classic',
+    settings: { ...legacy.settings, private: false },
+  }));
+  writeFileSync(statePath, JSON.stringify({
+    online: true, mode: 'classic', roundHud: true,
+    modRuntime: { configured: ['cs16_round_hud.amxx'], active: { 'cs16_round_hud.amxx': 'running' } },
+  }));
+  const viewerLogin = await api("/api/login", "POST", { name: "other", password: "other-test-pass" });
+  playerSession = viewerLogin.headers.get("set-cookie")!.split(";")[0];
+
+  const initial = await (await api(path)).json();
+  const byId = (catalog: any, name: string) => catalog.mods.find((m: any) => m.id === name);
+  expect(byId(initial, 'roundHud')).toMatchObject({ installed: true, enabled: true, active: true });
+  expect(byId(initial, 'cs16_auth')).toMatchObject({ actions: [], source: 'system' });
+  expect(byId(initial, 'cs16_auth').protectedReason).toBeTruthy();
+  const viewer = await (await api(path, 'GET', undefined, playerSession)).json();
+  expect(viewer.canRestart).toBe(false);
+  expect(byId(viewer, 'roundHud').actions).toEqual([]);
+
+  const mutate = async (mod: string, action: string) => api(path, 'POST', { mod, action });
+  expect((await mutate('cs16_auth', 'disable')).status).toBe(409);
+  expect((await mutate('Classic', 'uninstall')).status).toBe(409);
+  expect((await mutate('damageHud', 'enable')).status).toBe(409);
+  expect(byId(await (await mutate('damageHud', 'install')).json(), 'damageHud'))
+    .toMatchObject({ installed: true, enabled: false, active: false, restartRequired: false });
+  expect(byId(await (await mutate('roundHud', 'disable')).json(), 'roundHud'))
+    .toMatchObject({ installed: true, enabled: false, active: true, restartRequired: true });
+  expect(byId(await (await mutate('damageHud', 'enable')).json(), 'damageHud'))
+    .toMatchObject({ installed: true, enabled: true, active: false, restartRequired: true });
+
+  const restart = await api(path + '/restart', 'POST');
+  expect(restart.status).toBe(200);
+  expect(JSON.parse(readFileSync(desiredPath, 'utf8')).modsRestartAt).toBeTruthy();
+  writeFileSync(statePath, JSON.stringify({
+    online: true, mode: 'classic',
+    modRuntime: { configured: ['cs16_damage_hud.amxx'], active: { 'cs16_damage_hud.amxx': 'bad load' } },
+  }));
+  expect(byId(await (await api(path)).json(), 'damageHud'))
+    .toMatchObject({ enabled: true, active: false, runtimeError: expect.any(String), restartRequired: false });
+  expect((await (await api(path, 'POST', { mod: 'roundHud', enabled: true })).json()))
+    .toEqual({ mod: 'roundHud', enabled: true });
+  expect((await mutate('GunGame', 'enable')).status).toBe(200);
+  expect((await (await mutate('GunGame', 'uninstall')).json()).desiredMode).toBe('Classic');
+});
+
+test('uploaded plugins are owner-only, bounded and stored only in their room', async () => {
+  const path = '/api/rooms/' + id + '/mods';
+  const packages = join(tmp, 'rooms', id, 'mod-packages');
+  const bytes = Buffer.alloc(25);
+  bytes.write('XXMA');
+  bytes.writeUInt16LE(0x0300, 4);
+  bytes[6] = 1;
+  bytes[7] = 4;
+  bytes.writeUInt32LE(1, 8);
+  bytes.writeUInt32LE(64, 12);
+  bytes.writeUInt32LE(128, 16);
+  bytes.writeUInt32LE(24, 20);
+  async function upload(name: string, data = bytes, auth = session, duplicate = false) {
+    const form = new FormData();
+    form.append('file', new File([data], name));
+    if (duplicate) form.append('file', new File([data], name));
+    return fetch(base + path + '/upload', {
+      method: 'POST', headers: { Origin: base, Cookie: auth }, body: form,
+    });
+  }
+  expect((await upload('demo.amxx', bytes, playerSession)).status).toBe(403);
+  expect((await upload('bad;command.amxx')).status).toBe(400);
+  expect((await upload('bad.amxx', Buffer.from('not AMXX'))).status).toBe(400);
+  expect((await upload('bad.amxx', Buffer.alloc(1024 * 1024 + 1))).status).toBe(413);
+  expect((await upload('bad.amxx', bytes, session, true)).status).toBe(400);
+  const created = await upload('Demo.amxx');
+  expect(created.status).toBe(201);
+  const uploaded = (await created.json()).mods.find((m: any) => m.source === 'upload');
+  expect(uploaded).toMatchObject({ name: 'Demo.amxx', enabled: false, installed: true });
+  expect((await upload('demo.amxx')).status).toBe(409);
+  const storedPath = join(packages, readdirSync(packages)[0]);
+  expect(readFileSync(storedPath)).toEqual(bytes);
+  const other = await (await api('/api/rooms', 'POST', {
+    name: 'Other room', mode: 'Classic', map: 'de_dust2',
+  })).json();
+  expect((await (await api('/api/rooms/' + other.room.id + '/mods')).json()).mods
+    .some((m: any) => m.id === uploaded.id)).toBe(false);
+  for (const action of ['enable', 'disable']) {
+    expect((await api(path, 'POST', { mod: uploaded.id, action })).status).toBe(200);
+    expect(readFileSync(storedPath)).toEqual(bytes);
+  }
+  expect((await api(path, 'POST', { mod: uploaded.id, action: 'uninstall' })).status).toBe(200);
+  expect(readdirSync(packages)).toEqual([]);
 });

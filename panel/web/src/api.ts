@@ -14,6 +14,29 @@ export type Settings = {
 export type Player = { id: Id; name: string; team: string; ping: number }
 export type MapEntry = string | { name: string; imageUrl?: string }
 export type RecordEntry = Record<string, unknown>
+export type ModAction = "install" | "enable" | "disable" | "uninstall"
+export type RoomMod = {
+  id: string
+  name: string
+  description: string
+  kind: "mode" | "plugin"
+  source: "system" | "catalog" | "upload"
+  installed: boolean
+  enabled: boolean
+  active: boolean | null
+  protectedReason: string | null
+  runtimeError: string | null
+  actions: ModAction[]
+  restartRequired: boolean
+}
+export type RoomMods = {
+  mods: RoomMod[]
+  desiredMode: string
+  activeMode: string | null
+  restartRequired: boolean
+  canUpload: boolean
+  canRestart: boolean
+}
 export type RoomView = {
   room: Room
   state: SettingsState

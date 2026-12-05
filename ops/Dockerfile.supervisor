@@ -2,7 +2,7 @@ FROM docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eeb
 FROM python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
 COPY --from=cli /usr/local/bin/docker /usr/local/bin/docker
 WORKDIR /app
-COPY runtime/supervisor.py runtime/
+COPY runtime/supervisor.py runtime/mod-catalog.json runtime/
 COPY scripts/game-assets.py scripts/
 COPY ops/sync-assets.py ops/
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1

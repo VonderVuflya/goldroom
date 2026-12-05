@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
-import { Clipboard, Link2, Map as MapIcon, Play, RotateCcw, Square, Upload } from "lucide-react"
-import { api, errorMessage, mapName, modes, roomPath, type RecordEntry, type RoomView, type Settings, type User } from "./api"
+import { Clipboard, Link2, Map as MapIcon, Play, Puzzle, RotateCcw, Square, Upload } from "lucide-react"
+import { api, errorMessage, mapName, roomPath, type RecordEntry, type RoomView, type Settings, type User } from "./api"
 import { Field, Header } from "./components/layout"
-import { RoomMapCatalog, RoomModCatalog } from "./room-content"
+import { RoomMapCatalog } from "./room-content"
+import { RoomModManager, roomModsAnchor } from "./room-mods"
 import { Button, Card, Checkbox, Input, NativeSelect, Slider } from "./components/ui/primitives"
 
 const localArtwork: Record<string, string> = { de_dust2: "/maps/de_dust2.jpg" }
@@ -188,6 +189,9 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
         <div><dt>Карта</dt><dd>{map || "—"}</dd></div>
         <div><dt>Режим</dt><dd>{mode || "—"}</dd></div>
       </dl>
+      <nav className="room-section-links" aria-label="Разделы комнаты">
+        <Button asChild variant="outline"><a href={roomModsAnchor}><Puzzle size={16} aria-hidden="true" /> Моды комнаты</a></Button>
+      </nav>
       {artwork && artError !== artwork
         ? <img className="map-art" src={artwork} alt={`Карта ${map}`} onError={() => setArtError(artwork)} />
         : <div className="map-art map-empty"><MapIcon size={28} /><span>Нет изображения карты</span></div>}
@@ -256,11 +260,6 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
           <Button variant="outline" onClick={() => void copy(inviteUrl)}><Clipboard size={16} /> Копировать</Button>
         </div>}
         {canManage && <>
-          {!view.content && <Field label="Режим игры">
-            <NativeSelect value={mode} disabled={!!busy} onChange={event => void mutate("mode", "Режим изменён", { mode: event.target.value })}>
-              {[...new Set([mode, ...modes])].filter(Boolean).map(option => <option key={option}>{option}</option>)}
-            </NativeSelect>
-          </Field>}
           <div className="actions">
             <Field label="Команда бота"><NativeSelect value={botTeam} onChange={event => setBotTeam(event.target.value)}>
               <option value="CT">CT</option><option value="T">T</option><option value="auto">Автовыбор</option>
@@ -277,9 +276,7 @@ export function RoomPage({ id, user }: { id: string; user: User }) {
         </>}
         {!canManage && !playUrl && <p className="muted">Ссылка для игры пока недоступна.</p>}
       </section>
-      {canManage && view.content && <RoomModCatalog content={view.content.mods} mode={mode} online={state.online} busy={!!busy}
-        onMode={name => void mutate("mode", "Смена режима запрошена", { mode: name })}
-        onMod={(mod, enabled) => void mutate("mods", "Настройка мода сохранена", { mod, enabled })} />}
+      <RoomModManager path={path} online={state.online} busy={!!busy} mutate={mutate} />
       <section className="section">
         <h2>История матчей</h2>
         <Records rows={history ?? []} empty="Матчей пока нет" />

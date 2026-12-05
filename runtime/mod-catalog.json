@@ -1,0 +1,40 @@
+{
+  "modes": [
+    { "id": "Classic", "name": "Classic", "description": "Стандартные правила матча.", "protectedReason": "Базовый режим комнаты, в который она возвращается при выключении другого режима." },
+    { "id": "Deathmatch", "name": "Deathmatch", "description": "Возрождение и готовое оружие." },
+    { "id": "GunGame", "name": "GunGame", "description": "Смена оружия за убийства и возрождение." },
+    { "id": "Zombie", "name": "Zombie", "description": "Один игрок заражает остальных ножом." }
+  ],
+  "plugins": [
+    { "id": "admincmd", "file": "admincmd.amxx", "name": "Команды администратора", "description": "Базовые команды управления матчем и игроками.", "defaultEnabled": true, "protectedReason": "Команды используются встроенным игровым администрированием." },
+    { "id": "adminhelp", "file": "adminhelp.amxx", "name": "Справка администратора", "description": "Список доступных AMXX-команд.", "defaultInstalled": true, "defaultEnabled": true },
+    { "id": "multilingual", "file": "multilingual.amxx", "name": "Языки AMXX", "description": "Обработка языковых настроек игроков.", "defaultEnabled": true, "protectedReason": "Встроенные меню и справка используют локализацию AMXX." },
+    { "id": "menufront", "file": "menufront.amxx", "name": "Главное меню AMXX", "description": "Точка входа в игровые меню администратора.", "defaultEnabled": true, "protectedReason": "Открывает штатные меню игрового администрирования." },
+    { "id": "mapsmenu", "file": "mapsmenu.amxx", "name": "Меню карт", "description": "Игровое меню выбора карты и голосования.", "defaultEnabled": true, "protectedReason": "Используется штатным игровым меню администратора." },
+    { "id": "adminvote", "file": "adminvote.amxx", "name": "Голосования администратора", "description": "Опросы и голосования в игре.", "defaultInstalled": true, "defaultEnabled": true },
+    { "id": "cs16_auth", "file": "cs16_auth.amxx", "name": "Вход Goldroom", "description": "Связь игрока с аккаунтом и выдача серверных прав.", "defaultEnabled": true, "protectedReason": "Нужен для входа в игру и авторизации администраторов." },
+    { "id": "cs16_room", "file": "cs16_room.amxx", "name": "Управление комнатой", "description": "Режимы игры и телеметрия комнаты.", "defaultEnabled": true, "protectedReason": "Нужен для игровых режимов, состояния комнаты и подтверждения запуска." },
+    { "id": "roundHud", "file": "cs16_round_hud.amxx", "name": "Старт раунда на HUD", "description": "Показывает игрокам уведомление после окончания заморозки." },
+    { "id": "damageHud", "file": "cs16_damage_hud.amxx", "name": "Урон на HUD", "description": "Показывает игроку нанесённый противнику урон." },
+    { "id": "antiflood", "file": "antiflood.amxx", "name": "Защита чата от флуда", "description": "Ограничивает частоту сообщений в игровом чате.", "defaultInstalled": true },
+    { "id": "timeleft", "file": "timeleft.amxx", "name": "Время до конца карты", "description": "Отвечает на timeleft в игровом чате.", "defaultInstalled": true },
+    { "id": "admin", "file": "admin.amxx", "name": "AMXX Admin Base", "description": "Назначает права из users.ini.", "protectedReason": "Управление доступом выполняет Goldroom." },
+    { "id": "admin_sql", "file": "admin_sql.amxx", "name": "AMXX Admin Base SQL", "description": "Назначает права через SQL.", "protectedReason": "Управление доступом выполняет Goldroom." },
+    {"id": "adminchat", "file": "adminchat.amxx", "name": "Чат администратора", "description": "Служебные каналы и объявления.", "defaultInstalled": true},
+    { "id": "adminslots", "file": "adminslots.amxx", "name": "Резервирование слотов", "description": "Резервирует места для игроков с особыми флагами.", "protectedReason": "Число доступных мест управляется настройками комнаты." },
+    { "id": "cmdmenu", "file": "cmdmenu.amxx", "name": "Меню серверных команд", "description": "Выполняет команды из конфигурации AMXX.", "protectedReason": "Серверные команды ограничивает Goldroom." },
+    {"id": "imessage", "file": "imessage.amxx", "name": "Информационные сообщения", "description": "Показывает объявления из конфигурации AMXX.", "defaultInstalled": true},
+    { "id": "mapchooser", "file": "mapchooser.amxx", "name": "Автоматический выбор карты", "description": "Проводит голосование на смену карты.", "protectedReason": "Ротацию контролирует комната." },
+    {"id": "miscstats", "file": "miscstats.amxx", "name": "Игровые объявления о статистике", "description": "Сообщения о событиях матча.", "defaultInstalled": true},
+    { "id": "nextmap", "file": "nextmap.amxx", "name": "Следующая карта", "description": "Управляет переходом на следующую карту AMXX.", "protectedReason": "Ротацию контролирует комната." },
+    { "id": "pausecfg", "file": "pausecfg.amxx", "name": "Пауза плагинов", "description": "Приостанавливает другие плагины AMXX.", "protectedReason": "Может остановить обязательные плагины комнаты." },
+    { "id": "plmenu", "file": "plmenu.amxx", "name": "Меню игроков", "description": "Управление игроками средствами AMXX.", "protectedReason": "Goldroom управляет игроками и правами администратора." },
+    { "id": "pluginmenu", "file": "pluginmenu.amxx", "name": "Меню плагинов", "description": "Управление настройками плагинов из игры.", "protectedReason": "Состояние плагинов контролирует Goldroom." },
+    { "id": "restmenu", "file": "restmenu.amxx", "name": "Ограничения оружия", "description": "Меню ограничений покупки оружия.", "protectedReason": "Может конфликтовать с правилами игровых режимов." },
+    {"id": "scrollmsg", "file": "scrollmsg.amxx", "name": "Бегущие объявления", "description": "Показывает сообщения из конфигурации AMXX.", "defaultInstalled": true},
+    {"id": "stats_logging", "file": "stats_logging.amxx", "name": "Журнал статистики AMXX", "description": "Записывает статистику об игроках в журнал.", "defaultInstalled": true},
+    {"id": "statscfg", "file": "statscfg.amxx", "name": "Конфигурация статистики AMXX", "description": "Настраивает статистику AMXX из игры.", "defaultInstalled": true},
+    {"id": "statsx", "file": "statsx.amxx", "name": "Статистика CSX", "description": "Показывает статистику AMXX в игре.", "defaultInstalled": true},
+    { "id": "telemenu", "file": "telemenu.amxx", "name": "Меню телепорта", "description": "Перемещает игроков из меню администратора.", "protectedReason": "Может нарушать правила игровых режимов." }
+  ]
+}

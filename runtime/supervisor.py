@@ -29,7 +29,13 @@ PASSWORD = re.compile(r"[A-Za-z0-9_-]{0,64}")
 AUTH_DIGEST = re.compile(r"[a-f0-9]{64}")
 TERMINAL_COLOR = re.compile(r"\x1b\[[0-9;]*m")
 ENGINE_TIME = re.compile(r"^\[[0-9]{2}:[0-9]{2}:[0-9]{2}\] ")
-MODES = {"classic", "deathmatch", "gungame", "zombie"}
+MOD_CATALOG = json.loads(Path(__file__).with_name("mod-catalog.json").read_text(encoding="utf-8"))
+MODE_IDS = {entry["id"]: entry["id"].lower() for entry in MOD_CATALOG["modes"]}
+MODES = set(MODE_IDS.values())
+BUILTIN_PLUGINS = {entry["id"]: entry for entry in MOD_CATALOG["plugins"]}
+UPLOAD_ID = re.compile(r"upload-([a-f0-9]{32})")
+UPLOAD_FILE = re.compile(r"u([a-f0-9]{32})_[A-Za-z0-9][A-Za-z0-9_-]{0,31}\.amxx")
+AMXX_STATUS = {"running", "debug", "bad load", "error", "locked", "stopped", "paused"}
 DEFAULTS = dict(startMoney=800, freezeTime=6, gravity=800, friendlyFire=False, private=False)
 CVARS = {
     "startMoney": ("mp_startmoney", 0, 16000),
@@ -57,7 +63,9 @@ class Desired:
     settings: dict
     password: str
     wake_at: object
-    round_hud: bool
+    plugins: tuple
+    uploads: frozenset
+    mods_restart_at: object
 
     @classmethod
     def parse(cls, raw):
@@ -95,18 +103,18 @@ class Desired:
             raise ValueError("invalid room password token")
         if settings["private"] and (not password or password.lower() == "none"):
             raise ValueError("private room requires desired.password")
-        mods = raw.get("mods", {})
-        if not isinstance(mods, dict) or type(mods.get("roundHud", False)) is not bool:
-            raise ValueError("roundHud must be a boolean")
+        restart = raw.get("modsRestartAt")
+        if restart is not None and (not isinstance(restart, str) or not re.fullmatch(r"[a-f0-9-]{36}", restart)):
+            raise ValueError("invalid modsRestartAt")
+        plugins, uploads = desired_plugins(raw, mode)
         return cls(running, map_name, mode, port, max_players, settings, password, wake_at,
-                   mods.get("roundHud", False))
+                   plugins, uploads, restart)
 
     def settings_commands(self):
         password = self.password if self.settings["private"] else ""
         return [
             *(f"{name} {int(self.settings[key])}" for key, (name, _, _) in CVARS.items()),
             f'sv_password "{password}"',
-            f"cs16_round_hud {int(self.round_hud)}",
         ]
 
     def offline_state(self):
@@ -116,6 +124,45 @@ class Desired:
 
 def wake_requested(desired, idle):
     return desired.running and (idle is None or idle.get("wakeAt") != desired.wake_at)
+
+
+def desired_plugins(raw, mode):
+    if "modState" not in raw:
+        legacy = raw.get("mods", {})
+        if not isinstance(legacy, dict) or type(legacy.get("roundHud", False)) is not bool:
+            raise ValueError("roundHud must be a boolean")
+        files = [entry["file"] for entry in BUILTIN_PLUGINS.values() if entry.get("defaultEnabled")]
+        if legacy.get("roundHud"):
+            files.append(BUILTIN_PLUGINS["roundHud"]["file"])
+        return tuple(files), frozenset()
+
+    state = raw["modState"]
+    if not isinstance(state, dict) or type(state.get("version")) is not int or state["version"] != 1:
+        raise ValueError("invalid modState version")
+    entries = state.get("entries")
+    if not isinstance(entries, dict):
+        raise ValueError("modState entries must be an object")
+    optional_modes = {name for name in MODE_IDS if name != "Classic"}
+    optional = {name for name, plugin in BUILTIN_PLUGINS.items() if not plugin.get("protectedReason")}
+    uploads = set()
+    for name, enabled in entries.items():
+        if type(enabled) is not bool:
+            raise ValueError("mod state must be a boolean")
+        custom = UPLOAD_ID.fullmatch(name)
+        if custom:
+            if enabled:
+                uploads.add(custom[1])
+        elif name not in optional and name not in optional_modes:
+            raise ValueError("unknown or protected mod id")
+    if len(uploads) > 16:
+        raise ValueError("too many custom plugins")
+    if mode != "classic" and not any(MODE_IDS[name] == mode and name in entries for name in optional_modes):
+        raise ValueError("gameplay mode is not installed")
+    files = [
+        plugin["file"] for name, plugin in BUILTIN_PLUGINS.items()
+        if (plugin.get("defaultEnabled") if plugin.get("protectedReason") else entries.get(name))
+    ]
+    return tuple(files), frozenset(uploads)
 
 
 def command(data):
@@ -156,6 +203,36 @@ def open_regular(path, flags=os.O_RDONLY, mode=0o640):
         os.close(fd)
         raise ValueError(f"{path.name} must be a regular file")
     return fd
+
+
+def stage_plugins(source, target, desired):
+    configured = list(desired.plugins)
+    if desired.uploads:
+        if source.is_symlink() or not source.is_dir():
+            raise OSError("custom plugin directory is unavailable")
+        custom = target / "plugins"
+        custom.mkdir(mode=0o755)
+        custom.chmod(0o755)
+        remaining = set(desired.uploads)
+        for path in sorted(source.iterdir()):
+            match = UPLOAD_FILE.fullmatch(path.name)
+            if not match or match[1] not in remaining:
+                continue
+            with os.fdopen(open_regular(path), "rb") as file:
+                data = file.read(1024 * 1024 + 1)
+            if not data or len(data) > 1024 * 1024:
+                raise OSError("custom plugin exceeds the package size limit")
+            output = custom / path.name
+            output.write_bytes(data)
+            output.chmod(0o644)
+            configured.append(path.name)
+            remaining.remove(match[1])
+        if remaining:
+            raise OSError("enabled custom plugin disappeared before launch")
+    config = target / "plugins.ini"
+    config.write_text("\n".join(configured) + "\n", encoding="ascii")
+    config.chmod(0o644)
+    return tuple(configured)
 
 
 def read_json(path):
@@ -235,6 +312,7 @@ class Room:
         self.instance_id = None
         self.state = None
         self.pending = None
+        self.configured_plugins = ()
         self.stdout = bytearray()
         self.fifo_buffer = bytearray()
         self.discard_command = False
@@ -440,7 +518,7 @@ class Room:
             return
         if re.search(r'(?:setinfo\s+|\\)_cs16(?:\s|\\)', line, re.I):
             return
-        if marker not in {"CS16_STATE", "CS16_PLAYER", "CS16_END", "CS16_EVENT"}:
+        if marker not in {"CS16_STATE", "CS16_PLAYER", "CS16_AMXX", "CS16_END", "CS16_EVENT"}:
             self.log(line)
             return
         if marker == "CS16_END":
@@ -456,10 +534,14 @@ class Room:
         if not isinstance(payload, dict):
             return
         if marker == "CS16_STATE":
-            self.pending = dict(payload, players=[])
+            self.pending = dict(payload, players=[], plugins={})
         elif marker == "CS16_PLAYER" and self.pending is not None:
             if len(self.pending["players"]) < 32:
                 self.pending["players"].append(payload)
+        elif marker == "CS16_AMXX" and self.pending is not None:
+            file, status = payload.get("file"), payload.get("status")
+            if isinstance(file, str) and file in self.configured_plugins and isinstance(status, str) and status in AMXX_STATUS:
+                self.pending["plugins"][file] = status
         elif marker == "CS16_EVENT" and self.match_id:
             event_type = payload.pop("type", None)
             if event_type in ("kill", "round_start", "round_end", "mode_win", "respawn", "weapon_level", "infection"):
@@ -493,6 +575,8 @@ class Room:
                      players=players, instanceId=self.instance_id)
         if type(payload.get("roundHud")) is bool:
             state["roundHud"] = payload["roundHud"]
+        if payload.get("pluginInventory") is True:
+            state["modRuntime"] = dict(configured=self.configured_plugins, active=payload["plugins"])
         self.publish(state)
         now = time.monotonic()
         self.last_state = now
@@ -524,6 +608,7 @@ class Room:
         maps.mkdir()
         maps.chmod(0o755)
         stage_maps(self.path / "maps", maps)
+        self.configured_plugins = stage_plugins(self.path / "mod-packages", self.work, desired)
         primary_classic = desired.port == self.config.first_port and desired.mode == "classic"
         rotation = self.config.primary_rotation if primary_classic else []
         mapcycle = self.work / "mapcycle.txt"
@@ -632,6 +717,8 @@ class Room:
             self.refresh_auth(now)
             if not want_run:
                 self.request_stop("requested", now)
+            elif desired.mods_restart_at != self.launched.mods_restart_at:
+                self.request_stop("mods_restart", now)
             elif (desired.port, desired.mode, desired.max_players) != (
                 self.launched.port, self.launched.mode, self.launched.max_players
             ):
@@ -656,7 +743,7 @@ class Room:
                 self.launch(desired, now)
                 reserved_ports.add(desired.port)
                 self.last_error = None
-            except OSError as error:
+            except (OSError, ValueError) as error:
                 self.error(f"cannot start room ({error.__class__.__name__})")
                 self.cleanup_work()
                 self.defer_restart(now)
@@ -674,8 +761,6 @@ class Room:
                 self.secrets.add(desired.password)
             for line in desired.settings_commands():
                 self.send(line)
-        elif desired.round_hud != self.launched.round_hud:
-            self.send(f"cs16_round_hud {int(desired.round_hud)}")
         self.launched = desired
 
     def close(self):

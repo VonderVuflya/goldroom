@@ -1,6 +1,7 @@
 **
 !ops/gateway.conf.template
 !panel/server/**
+!runtime/mod-catalog.json
 !panel/web/**
 !src/client/**
 !package.json

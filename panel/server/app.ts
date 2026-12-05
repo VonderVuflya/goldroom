@@ -30,7 +30,10 @@ import {
   stock,
   uploadRoomMap,
 } from './room-maps';
-import { roomModCatalog, setRoomMod } from './room-mods';
+import {
+  changeRoomMod, initialModState, restartRoomMods, roomModCatalog, setLegacyRoomMod,
+  setLegacyRoomMode, uploadRoomMod,
+} from './room-mods';
 import {
   account, accounts, accountSession, activate, engineTicket, listenForGameAuth,
   newLaunch, sha, token, tokenPattern,
@@ -125,6 +128,7 @@ function createRoom(owner: string, name: string, map: string, mode: string) {
         port: p,
         maxPlayers: 14,
         running: true,
+        modState: initialModState(mode),
         wakeAt: randomUUID(),
         settings: { ...defaults },
         password: '',
@@ -575,10 +579,26 @@ const server = Bun.serve({
             201,
           );
         }
-        const m = path.match(/^\/api\/rooms\/([a-f0-9-]{36})(?:\/([a-z]+))?$/);
+        const m = path.match(/^\/api\/rooms\/([a-f0-9-]{36})(?:\/(mods(?:\/(?:upload|restart))?|[a-z]+))?$/);
         if (!m) fail(404, 'Маршрут не найден.');
         const [, id, action] = m!;
         const r: any = db.query('SELECT * FROM rooms WHERE id=?').get(id);
+        if (action === 'mods' || action === 'mods/upload' || action === 'mods/restart') {
+          if (!r) return fail(404, 'Комната не найдена.');
+          const manage = r.ownerId === user.id || user.owner;
+          const rights = { manage, upload: user.owner };
+          if (get && action === 'mods') {
+            if (!manage && desired(id).settings.private) return fail(404, 'Комната не найдена.');
+            return json(roomModCatalog(id, rights));
+          }
+          if (method !== 'POST') return fail(405, 'Метод недоступен.');
+          if (action === 'mods/upload') return json(await uploadRoomMod(id, req, rights), 201);
+          if (!manage) return fail(403, 'Модами управляет владелец комнаты.');
+          if (action === 'mods/restart') return json(restartRoomMods(id, rights));
+          const { mod, action: operation, enabled } = await body(req);
+          return json(operation === undefined ? setLegacyRoomMod(id, mod, enabled)
+            : changeRoomMod(id, mod, operation, rights));
+        }
         if (
           !r ||
           (r.ownerId !== user.id &&
@@ -595,7 +615,7 @@ const server = Bun.serve({
             maps: roomMaps(id),
             content: r.ownerId === user.id ? {
               map: roomMapCatalog(id, r.port),
-              mods: roomModCatalog(id),
+              mods: roomModCatalog(id, { manage: true, upload: user.owner }),
             } : undefined,
             playUrl: '/api/rooms/' + id + '/play',
             history: db
@@ -626,10 +646,6 @@ const server = Bun.serve({
           const result = await installCatalogMap(id, (await body(req)).map);
           return json({ map: result.map }, result.created ? 201 : 200);
         }
-        if (action === 'mods') {
-          const { mod, enabled } = await body(req);
-          return json(setRoomMod(id, mod, enabled));
-        }
         const b = req.headers.get('content-type')?.includes('application/json')
           ? await body(req)
           : {};
@@ -646,7 +662,7 @@ const server = Bun.serve({
         } else if (action === 'mode') {
           const mode = modeName(b.mode);
           if (!mode) fail(400, 'Неизвестный режим.');
-          saveDesired(id, { ...d, mode: mode!.toLowerCase() });
+          setLegacyRoomMode(id, mode!);
         } else if (action === 'map') {
           if (!roomMaps(id).includes(b.map)) fail(400, 'Карта не установлена.');
           requireIndexedMap(id, r.port, b.map);

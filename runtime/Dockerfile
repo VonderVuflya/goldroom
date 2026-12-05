@@ -8,6 +8,7 @@ COPY --from=deps metamod_i386.so amxx-base.tar.gz amxx-cstrike.tar.gz yapb.tar.g
 COPY plugins/cs16_room.sma /tmp/cs16_room.sma
 COPY plugins/cs16_auth.sma /tmp/cs16_auth.sma
 COPY plugins/cs16_round_hud.sma /tmp/cs16_round_hud.sma
+COPY plugins/cs16_damage_hud.sma /tmp/cs16_damage_hud.sma
 RUN set -eu; \
     cd cstrike; \
     tar -xzf /tmp/cs16-deps/amxx-base.tar.gz; \
@@ -25,14 +26,17 @@ RUN set -eu; \
     LD_LIBRARY_PATH=.:/xashds ./amxxpc /tmp/cs16_room.sma -o../plugins/cs16_room.amxx; \
     LD_LIBRARY_PATH=.:/xashds ./amxxpc /tmp/cs16_auth.sma -o../plugins/cs16_auth.amxx; \
     LD_LIBRARY_PATH=.:/xashds ./amxxpc /tmp/cs16_round_hud.sma -o../plugins/cs16_round_hud.amxx; \
+    LD_LIBRARY_PATH=.:/xashds ./amxxpc /tmp/cs16_damage_hud.sma -o../plugins/cs16_damage_hud.amxx; \
     cd ../../..; \
+    mkdir -p /opt/cs16/amxx; \
+    mv addons/amxmodx/plugins/*.amxx /opt/cs16/amxx/; \
     printf '%s\n' admincmd.amxx adminhelp.amxx multilingual.amxx menufront.amxx mapsmenu.amxx adminvote.amxx cs16_auth.amxx cs16_room.amxx cs16_round_hud.amxx > addons/amxmodx/configs/plugins.ini; \
     : > addons/amxmodx/configs/users.ini; \
     printf '\n%s\n' 'log on' 'exec cs16_room.cfg' >> server.cfg; \
     mkdir -p logs download; \
     chown xashds:xashds . maps logs download; \
     chown -R xashds:xashds addons; \
-    rm -rf /tmp/cs16-deps /tmp/cs16_room.sma /tmp/cs16_auth.sma /tmp/cs16_round_hud.sma
+    rm -rf /tmp/cs16-deps /tmp/cs16_room.sma /tmp/cs16_auth.sma /tmp/cs16_round_hud.sma /tmp/cs16_damage_hud.sma
 COPY --chmod=755 room-entrypoint.sh /usr/local/bin/cs16-room
 USER xashds
 ENTRYPOINT ["/usr/local/bin/cs16-room"]

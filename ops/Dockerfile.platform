@@ -14,6 +14,7 @@ RUN bun run build
 FROM bun AS panel
 WORKDIR /app
 COPY panel/server ./panel/server
+COPY runtime/mod-catalog.json ./runtime/mod-catalog.json
 COPY --from=panel-build /app/panel/web/dist ./panel/web/dist
 CMD ["bun", "run", "panel/server/app.ts"]
 

@@ -20,4 +20,21 @@ fi
 cp /run/cs16-room/room.cfg cstrike/cs16_room.cfg
 cp /run/cs16-room/mapcycle.txt cstrike/cs16_mapcycle.txt
 printf '%s\n' "$3" > cstrike/cs16_room.mode
+amxx=cstrike/addons/amxmodx
+config=$amxx/configs/plugins.ini
+if [ -f /run/cs16-room/plugins.ini ]; then
+    cp /run/cs16-room/plugins.ini "$config"
+fi
+while IFS= read -r plugin; do
+    case "$plugin" in
+        *[!A-Za-z0-9_.-]*|.*) printf 'Invalid AMXX plugin name\n' >&2; exit 1 ;;
+        *.amxx) ;;
+        *) printf 'Invalid AMXX plugin name\n' >&2; exit 1 ;;
+    esac
+    package=/opt/cs16/amxx/$plugin
+    if [ -f "/run/cs16-room/plugins/$plugin" ]; then
+        package=/run/cs16-room/plugins/$plugin
+    fi
+    cp "$package" "$amxx/plugins/$plugin"
+done < "$config"
 exec ./xash +ip 0.0.0.0 -port 27015 -game cstrike "+maxplayers $2" "+map $1"

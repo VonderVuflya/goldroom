@@ -1,4 +1,5 @@
 **
 !runtime/supervisor.py
+!runtime/mod-catalog.json
 !scripts/game-assets.py
 !ops/sync-assets.py

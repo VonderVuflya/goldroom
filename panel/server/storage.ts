@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import modCatalog from '../../runtime/mod-catalog.json';
 
 export const data = process.env.CS16_DATA_DIR || './var/platform';
 export const root = process.env.CS16_ROOMS_DIR || './var/rooms';
@@ -35,7 +36,7 @@ CREATE INDEX IF NOT EXISTS engine_tickets_game ON engine_tickets(game);
 CREATE TABLE IF NOT EXISTS cursors(room TEXT PRIMARY KEY,inode TEXT,pos INTEGER);
 CREATE TABLE IF NOT EXISTS results(room TEXT,map TEXT,mode TEXT,winner TEXT,at TEXT,type TEXT);
 CREATE TABLE IF NOT EXISTS scores(room TEXT,player TEXT,kills INTEGER DEFAULT 0,deaths INTEGER DEFAULT 0,PRIMARY KEY(room,player));`);
-export const modes = ['Classic', 'Deathmatch', 'GunGame', 'Zombie'];
+export const modes = modCatalog.modes.map(({ id }) => id);
 export function modeName(s: unknown) {
   return modes.find((x) => x.toLowerCase() === String(s).toLowerCase());
 }
